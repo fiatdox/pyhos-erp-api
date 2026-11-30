@@ -1464,6 +1464,7 @@ export const getLeaveSummary = async ({ user, query, set }: any) => {
 //   chain  = ใบลาที่สายอนุมัติระบุรหัสของฉัน (หัวหน้า/รักษาการ หน่วยงาน กลุ่มงาน กลุ่มภารกิจ และ ผอ.)
 //            ตรงกับหน้าอนุมัติการลา — ผอ. จึงเห็นเฉพาะใบของหัวหน้ากลุ่มภารกิจ/รักษาการ ที่เสนอ ผอ. โดยตรง
 //   all    = ทั้งโรงพยาบาล (ADMIN / HR)
+//   doctors = แพทย์ทั้งโรงพยาบาล (องค์กรแพทย์ MED_ORG / ADMIN / HR) — ใบประกอบวิชาชีพเวชกรรม เห็นประเภทการลา ไม่เห็นเหตุผล
 //   <kind>:<id> = เลือกดูหน่วย (kind = mission / major / submajor)
 //            หัวหน้า/รักษาการ (รวมผู้ควบหลายหน่วย) = เฉพาะหน่วยที่ดูแลและหน่วยย่อยข้างใต้ · ผอ./รักษาการ ผอ. ADMIN และ HR = ทุกหน่วย
 //            ใบที่ฉันไม่ได้อยู่ในสายอนุมัติ เห็นแค่ว่า "ลา" (ซ่อนประเภท/เหตุผล) เว้นแต่ ADMIN / HR
@@ -1471,6 +1472,7 @@ export const getLeaveSummary = async ({ user, query, set }: any) => {
 // as_user_id (ADMIN เท่านั้น) = ดูแบบที่บุคลากรคนนั้นเห็น ใช้ตรวจการมองเห็น — ใช้เส้นทางเดียวกับเจ้าตัวทุกขั้น รวมการซ่อนข้อมูล
 const CALENDAR_STATUSES = ['PENDING', 'APPROVED', 'CANCEL_PENDING'];
 const CALENDAR_MAX_DAYS = 62;
+const DOCTOR_LICENSE = 'เวชกรรม';
 const UNIT_SCOPE = /^(mission|major|submajor):(\d+)$/;
 const UNIT_GROUP: Record<string, string> = { mission: 'กลุ่มภารกิจ', major: 'กลุ่มงาน', submajor: 'หน่วยงาน/ตึก' };
 
@@ -1525,6 +1527,7 @@ export const getLeaveCalendar = async ({ user, query, set }: any) => {
         const roles = roleRows.map((r: any) => r.role_name);
         const directorRole = directorRows.find((r: any) => r.value != null && Number(r.value) === uid)?.name;
         const canSeeAll = roles.includes('ADMIN') || roles.includes('HR');
+        const canSeeDoctors = canSeeAll || roles.includes('MED_ORG');
         const units = [...missions, ...majors, ...submajors];
         // เลือกดูหน่วยได้ — ผอ. ADMIN HR ทุกหน่วย · หัวหน้า/รักษาการ เฉพาะสายตัวเอง
         const canBrowse = canSeeAll || !!directorRole || units.length > 0;
@@ -1542,6 +1545,7 @@ export const getLeaveCalendar = async ({ user, query, set }: any) => {
         // ตัวเลือกเรียงจากกว้างไปแคบ — ค่าตั้งต้นคือขอบเขตที่กว้างที่สุดที่มีสิทธิ์
         const options: { key: string; label: string; group: string }[] = [];
         if (canSeeAll) options.push({ key: 'all', label: 'ทั้งโรงพยาบาล', group: 'ผู้ดูแลระบบ' });
+        if (canSeeDoctors) options.push({ key: 'doctors', label: 'แพทย์ทั้งโรงพยาบาล', group: 'องค์กรแพทย์' });
         if (directorRole) {
             options.push({
                 key: 'chain',
@@ -1578,6 +1582,8 @@ export const getLeaveCalendar = async ({ user, query, set }: any) => {
             scope === 'all' ? core_kon`TRUE`
             : scope === 'me' ? core_kon`r.user_id = ${uid}`
             : scope === 'team' ? core_kon`u.major_id = ${me.major_id}`
+            // องค์กรแพทย์: แพทย์ = ตำแหน่งที่ใบประกอบวิชาชีพเป็นเวชกรรม — เห็นประเภทการลา (จัดแพทย์แทน) ไม่เห็นเหตุผล
+            : scope === 'doctors' ? core_kon`po.license_type = ${DOCTOR_LICENSE}`
             : unit?.[1] === 'mission' ? core_kon`u.mission_id = ${unitId}`
             : unit?.[1] === 'major' ? core_kon`u.major_id = ${unitId}`
             : unit?.[1] === 'submajor' ? core_kon`u.submajor_id = ${unitId}`
