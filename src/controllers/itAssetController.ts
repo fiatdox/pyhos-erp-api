@@ -47,8 +47,9 @@ const v3Sql = `
     FROM   deprecia d
     JOIN   assetcat c ON c.assetcatid = d.assetcatid AND c.catdesc LIKE ?
     -- hsrotype มีรหัสซ้ำ — ยุบเหลือแถวแรกต่อรหัสก่อน join กันแถวซ้ำ
+    -- ใช้ IN (subquery) ไม่ใช่ derived table ซ้อน JOIN: MariaDB 10.4 ประเมินแบบหลังซ้ำทุกแถว (~7 วิ/หมวด → ~0.15 วิ ผลเท่าเดิม)
     LEFT JOIN (SELECT h.hsrotypeid, TRIM(h.hsrotypename) AS hsrotypename FROM hsrotype h
-               JOIN (SELECT MIN(id) AS id FROM hsrotype GROUP BY hsrotypeid) f ON f.id = h.id) t ON t.hsrotypeid = d.hsrotypeid
+               WHERE h.id IN (SELECT MIN(id) FROM hsrotype GROUP BY hsrotypeid)) t ON t.hsrotypeid = d.hsrotypeid
     LEFT JOIN (SELECT deprecia_depcode, MIN(department) AS department FROM departments GROUP BY deprecia_depcode) dp ON dp.deprecia_depcode = d.depcode
     LEFT JOIN iscode ic ON ic.iscode = d.iscode
     LEFT JOIN kmoney km ON km.kmoneyid = d.kmoney
@@ -134,8 +135,10 @@ let biaLoading: Promise<any[]> | null = null;
 
 const loadBiaTargetsFresh = async () => {
     const out: any[] = [];
-    for (const g of BIA_GROUPS) {
-        const [[v3], [v2]] = await Promise.all([equipmentPool.execute(v3Sql, [g.cat]) as any, equipmentV2Pool.execute(v2Sql, [g.cat]) as any]);
+    // ดึงทุกหมวดพร้อมกัน แล้วประมวลผลตามลำดับกลุ่มเดิม
+    const fetched = await Promise.all(BIA_GROUPS.map(g => Promise.all([equipmentPool.execute(v3Sql, [g.cat]) as any, equipmentV2Pool.execute(v2Sql, [g.cat]) as any])));
+    for (const [gi, g] of BIA_GROUPS.entries()) {
+        const [[v3], [v2]] = fetched[gi];
         for (const [src, rows] of [['v3', v3], ['v2', v2]] as const) {
             for (const r of rows as any[]) {
                 const noid = clean(r.noid), name = clean(r.names), type = clean(r.type_name);
