@@ -1108,92 +1108,136 @@ export async function sendRepairCompletedAlert(idCard: string, data: RepairCompl
 // IT User Credential Issued Template (ส่ง username/password ให้ผู้ใช้ผ่านหมอพร้อม)
 // ข้อควรระวัง: ฟังก์ชันนี้คือ "ช่องทางส่งมอบ credential" เพียงช่องทางเดียว —
 //   username/password ต้องไม่ถูกบันทึกลง DB และต้องไม่ถูก log (จึง log แค่ status code)
+//   message_text / altText อาจโผล่บนหน้าจอล็อก/การแจ้งเตือนของโทรศัพท์ — จึงไม่ใส่ username/password
 export interface CredentialIssuedData {
     username: string;
     password: string;
+    /** issued = ออกรหัสตามคำร้อง · reset = ผู้ดูแลระบบตั้งรหัสผ่านใหม่ให้ */
+    kind?: 'issued' | 'reset';
+    requestNo?: string;
+    requestDate?: string | Date | null;
+    requesterName?: string;
+    positionName?: string;
+    department?: string;
     systemName?: string;
     issuedBy?: string;
     note?: string;
 }
 
-function buildCredentialIssuedTemplate(data: CredentialIssuedData): object {
-    const { thaiDate, thaiTime } = formatThaiDate(new Date());
-    const { username, password, systemName, issuedBy, note } = data;
+/** ช่องทางติดต่องานไอที แสดงท้ายข้อความ — ตั้งใน .env (IT_CONTACT_TEXT) เช่น "กลุ่มงานเทคโนโลยีสารสนเทศ โทร 1234" */
+const IT_CONTACT = process.env.IT_CONTACT_TEXT?.trim() || 'กลุ่มงานเทคโนโลยีสารสนเทศ โรงพยาบาลพะเยา';
 
-    const toRow = (label: string, value: string, color = '#10b981') => ({
+export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
+    const { thaiDate, thaiTime } = formatThaiDate(new Date());
+    const { username, password, systemName, issuedBy, note, requestNo, requesterName, positionName, department } = data;
+    const reset = data.kind === 'reset';
+    const sys = systemName || 'ระบบโรงพยาบาล';
+    const reqDate = data.requestDate ? formatThaiDate(new Date(data.requestDate)).thaiDate : null;
+    const title = reset ? `ตั้งรหัสผ่านใหม่ ${sys}` : `บัญชีเข้าใช้งาน ${sys}`;
+    const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
+    const toRow = (label: string, value: string, color = '#f8fafc') => ({
         type: 'box', layout: 'baseline',
         contents: [
             { type: 'text', text: label, size: 'sm', color: '#6b7280', flex: 3 },
             { type: 'text', text: value, size: 'sm', weight: 'bold', color, flex: 5, wrap: true },
         ],
     });
-
     const rows = [
-        ...(systemName ? [toRow('ระบบ', systemName, '#f8fafc')] : []),
-        toRow('วันที่ออกรหัส', `${thaiDate} ${thaiTime} น.`, '#f8fafc'),
-        ...(issuedBy ? [toRow('ออกรหัสโดย', issuedBy, '#f8fafc')] : []),
+        ...(requestNo ? [toRow('เลขที่คำร้อง', requestNo)] : []),
+        toRow('ระบบ', sys, '#10b981'),
+        ...(requesterName ? [toRow('ผู้ได้รับ', requesterName)] : []),
+        ...(positionName ? [toRow('ตำแหน่ง', positionName)] : []),
+        ...(department ? [toRow('หน่วยงาน', department)] : []),
+        ...(reqDate ? [toRow('วันที่ยื่นคำร้อง', reqDate)] : []),
+        toRow(reset ? 'วันที่ตั้งรหัส' : 'วันที่ออกรหัส', `${thaiDate} ${thaiTime} น.`),
+        ...(issuedBy ? [toRow(reset ? 'ดำเนินการโดย' : 'ออกรหัสโดย', issuedBy)] : []),
     ];
+    const steps = [
+        `เข้าสู่ระบบ ${sys} ด้วย Username และ Password ด้านบน`,
+        'เปลี่ยนรหัสผ่านเป็นของท่านเองทันทีที่เข้าใช้งานครั้งแรก',
+        'จดจำรหัสผ่านใหม่ แล้วลบข้อความนี้ หรือไม่ส่งต่อให้ผู้อื่น',
+    ];
+    const rules = [
+        'บัญชีนี้เป็นของท่านคนเดียว ห้ามให้ผู้อื่นใช้หรือเปิดเผยรหัสผ่าน',
+        'ทุกการใช้งานถูกบันทึกในนามของท่าน ตามข้อตกลงการใช้งานระบบที่ท่านยอมรับไว้',
+        'ใช้ข้อมูลผู้ป่วยเฉพาะเท่าที่จำเป็นต่อหน้าที่ ตาม พ.ร.บ. คุ้มครองข้อมูลส่วนบุคคล',
+    ];
+    const greet = requesterName ? `เรียน ${requesterName}` : null;
+    const lead = reset
+        ? `ผู้ดูแลระบบได้ตั้งรหัสผ่านใหม่ให้บัญชี ${sys} ของท่านแล้ว`
+        : `บัญชีเข้าใช้งาน ${sys} ของท่านพร้อมใช้งานแล้ว${requestNo ? ` ตามคำร้องเลขที่ ${requestNo}` : ''}`;
+
+    const li = (s: string) => `<li>${esc(s)}</li>`;
+    const html = `<div>`
+        + `<p><strong>${esc(title)}</strong><br/>โรงพยาบาลพะเยา</p>`
+        + (greet ? `<p>${esc(greet)}</p>` : '')
+        + `<p>${esc(lead)}</p>`
+        + `<ul>${rows.map(r => `<li><b>${esc(r.contents[0].text)}:</b> ${esc(r.contents[1].text)}</li>`).join('')}</ul>`
+        + `<p><b>Username:</b> ${esc(username)}<br/><b>Password:</b> ${esc(password)}</p>`
+        + `<p><b>ขั้นตอนเริ่มใช้งาน</b></p><ol>${steps.map(li).join('')}</ol>`
+        + (note ? `<p><b>หมายเหตุ:</b> ${esc(note)}</p>` : '')
+        + `<p style="color:#cc0000;"><b>ข้อควรปฏิบัติ</b></p><ul style="color:#cc0000;">${rules.map(li).join('')}</ul>`
+        + `<p>หากท่านไม่ได้ยื่นขอบัญชีนี้ หรือเข้าระบบไม่ได้ ติดต่อ ${esc(IT_CONTACT)}</p>`
+        + `</div>`;
+
+    const box = (bg: string, contents: any[]) => ({ type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: bg, paddingAll: '12px', cornerRadius: 'md', spacing: 'sm', contents });
+    const numbered = (items: string[], color: string) => items.map((s, i) => ({
+        type: 'box', layout: 'baseline', spacing: 'sm',
+        contents: [
+            { type: 'text', text: `${i + 1}.`, size: 'sm', color, flex: 0 },
+            { type: 'text', text: s, size: 'sm', color, wrap: true, flex: 1 },
+        ],
+    }));
 
     return {
-        message_title: 'แจ้งบัญชีเข้าใช้งานระบบโรงพยาบาล',
-        message_html: `<div><p><strong>บัญชีเข้าใช้งานระบบ${systemName ? ` ${systemName}` : ''}</strong></p><ul><li><b>Username:</b> ${username}</li><li><b>Password:</b> ${password}</li><li><b>วันที่ออกรหัส:</b> ${thaiDate} ${thaiTime} น.</li></ul><p style="color:#cc0000;">กรุณาเปลี่ยนรหัสผ่านเมื่อเข้าใช้งานครั้งแรก และห้ามเปิดเผยรหัสผ่านแก่ผู้อื่น</p></div>`,
-        message_text: `บัญชีเข้าใช้งานระบบ${systemName ? ` ${systemName}` : ''} Username: ${username} Password: ${password} กรุณาเปลี่ยนรหัสผ่านเมื่อเข้าใช้ครั้งแรก`,
+        message_title: title,
+        message_html: html,
+        // แสดงบนการแจ้งเตือนของโทรศัพท์ได้ — ห้ามมี username/password
+        message_text: `${lead} เปิดข้อความในหมอพร้อมเพื่อดู Username และ Password`,
         message_type: 'HPT',
         messages: [
             {
                 type: 'flex',
-                altText: `บัญชีเข้าใช้งานระบบ${systemName ? ` ${systemName}` : ''}`,
+                altText: `${title} — เปิดดูรายละเอียดในหมอพร้อม`,
                 contents: {
                     type: 'bubble',
                     size: 'mega',
                     header: {
-                        type: 'box',
-                        layout: 'vertical',
-                        paddingAll: '20px',
-                        backgroundColor: '#0d1b2a',
+                        type: 'box', layout: 'vertical', paddingAll: '20px', backgroundColor: '#0d1b2a',
                         contents: [
                             { type: 'text', text: '🔑 PYHOS-EXP', weight: 'bold', size: 'lg', color: '#10b981' },
-                            { type: 'text', text: 'IT User Credential', size: 'xs', color: '#6b7280', margin: 'xs' },
+                            { type: 'text', text: reset ? 'Password Reset' : 'IT User Credential', size: 'xs', color: '#6b7280', margin: 'xs' },
                         ],
                     },
                     body: {
-                        type: 'box',
-                        layout: 'vertical',
-                        paddingAll: '20px',
-                        backgroundColor: '#0f172a',
+                        type: 'box', layout: 'vertical', paddingAll: '20px', backgroundColor: '#0f172a',
                         contents: [
-                            { type: 'text', text: 'บัญชีเข้าใช้งานระบบโรงพยาบาล', weight: 'bold', size: 'xl', color: '#f8fafc', wrap: true },
-                            { type: 'text', text: 'โรงพยาบาลพะเยา', size: 'xs', color: '#6b7280', margin: 'xs', align: 'center' },
+                            { type: 'text', text: title, weight: 'bold', size: 'xl', color: '#f8fafc', wrap: true },
+                            { type: 'text', text: 'โรงพยาบาลพะเยา', size: 'xs', color: '#6b7280', margin: 'xs' },
+                            ...(greet ? [{ type: 'text', text: greet, size: 'sm', color: '#cbd5e1', margin: 'lg', wrap: true }] : []),
+                            { type: 'text', text: lead, size: 'sm', color: '#cbd5e1', margin: greet ? 'sm' : 'lg', wrap: true },
                             { type: 'separator', margin: 'lg', color: '#1e293b' },
-                            {
-                                type: 'box', layout: 'vertical', margin: 'lg', spacing: 'sm',
-                                contents: rows,
-                            },
-                            {
-                                type: 'box', layout: 'vertical', margin: 'lg',
-                                backgroundColor: '#0a1a12', paddingAll: '12px', cornerRadius: 'md', spacing: 'sm',
-                                contents: [
-                                    { type: 'text', text: 'Username', size: 'xs', color: '#6b7280' },
-                                    { type: 'text', text: username, size: 'lg', weight: 'bold', color: '#10b981', wrap: true },
-                                    { type: 'text', text: 'Password', size: 'xs', color: '#6b7280', margin: 'md' },
-                                    { type: 'text', text: password, size: 'lg', weight: 'bold', color: '#10b981', wrap: true },
-                                ],
-                            },
-                            ...(note ? [{
-                                type: 'box', layout: 'vertical', margin: 'lg',
-                                backgroundColor: '#1e293b', paddingAll: '12px', cornerRadius: 'md',
-                                contents: [
-                                    { type: 'text', text: 'หมายเหตุ', size: 'xs', color: '#6b7280' },
-                                    { type: 'text', text: note, size: 'sm', color: '#cbd5e1', wrap: true },
-                                ],
-                            }] : []),
-                            {
-                                type: 'box', layout: 'vertical', margin: 'lg',
-                                backgroundColor: '#1e0a0a', paddingAll: '12px', cornerRadius: 'md',
-                                contents: [
-                                    { type: 'text', text: 'กรุณาเปลี่ยนรหัสผ่านเมื่อเข้าใช้งานครั้งแรก และห้ามเปิดเผยรหัสผ่านแก่ผู้อื่น', size: 'sm', color: '#f87171', wrap: true, weight: 'bold' },
-                                ],
-                            },
+                            { type: 'box', layout: 'vertical', margin: 'lg', spacing: 'sm', contents: rows },
+                            box('#0a1a12', [
+                                { type: 'text', text: 'Username', size: 'xs', color: '#6b7280' },
+                                { type: 'text', text: username, size: 'lg', weight: 'bold', color: '#10b981', wrap: true },
+                                { type: 'text', text: reset ? 'Password ใหม่' : 'Password', size: 'xs', color: '#6b7280', margin: 'md' },
+                                { type: 'text', text: password, size: 'lg', weight: 'bold', color: '#10b981', wrap: true },
+                            ]),
+                            box('#111827', [
+                                { type: 'text', text: 'ขั้นตอนเริ่มใช้งาน', size: 'sm', weight: 'bold', color: '#f8fafc' },
+                                ...numbered(steps, '#cbd5e1'),
+                            ]),
+                            ...(note ? [box('#1e293b', [
+                                { type: 'text', text: 'หมายเหตุจากเจ้าหน้าที่', size: 'xs', color: '#6b7280' },
+                                { type: 'text', text: note, size: 'sm', color: '#cbd5e1', wrap: true },
+                            ])] : []),
+                            box('#1e0a0a', [
+                                { type: 'text', text: 'ข้อควรปฏิบัติ', size: 'sm', weight: 'bold', color: '#f87171' },
+                                ...numbered(rules, '#fca5a5'),
+                            ]),
+                            { type: 'text', text: `หากท่านไม่ได้ยื่นขอบัญชีนี้ หรือเข้าระบบไม่ได้ ติดต่อ ${IT_CONTACT}`, size: 'xs', color: '#94a3b8', margin: 'lg', wrap: true },
                         ],
                     },
                 },

@@ -943,11 +943,16 @@ export interface CredentialIssuedNotifyData {
     systemName: string;
     requesterName: string;
     issuedBy: string;
+    requestNo?: string;
+    department?: string;
+    requestDate?: string | Date | null;
+    note?: string;
 }
 
-function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotifyData): object {
+export function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotifyData): any {
     const { thaiDate, thaiTime } = formatThaiDate(new Date());
-    const { systemName, requesterName, issuedBy } = data;
+    const { systemName, requesterName, issuedBy, requestNo, department, note } = data;
+    const reqDate = data.requestDate ? formatThaiDate(new Date(data.requestDate)).thaiDate : null;
 
     const toRow = (row: { label: string; value: string }) => ({
         type: 'box',
@@ -959,18 +964,21 @@ function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotifyData): 
     });
 
     const rows = [
-        { label: 'วันที่ออก', value: thaiDate },
-        { label: 'เวลา', value: `${thaiTime} น.` },
+        ...(requestNo ? [{ label: 'เลขที่คำร้อง', value: requestNo }] : []),
         { label: 'ระบบที่ออกให้', value: systemName },
         { label: 'ผู้ได้รับ', value: maskPersonName(requesterName) },
+        ...(department ? [{ label: 'หน่วยงาน', value: department }] : []),
+        ...(reqDate ? [{ label: 'วันที่ยื่นคำร้อง', value: reqDate }] : []),
+        { label: 'วันที่ออกรหัส', value: `${thaiDate} ${thaiTime} น.` },
         { label: 'ออกโดย', value: issuedBy },
+        ...(note ? [{ label: 'หมายเหตุ', value: note }] : []),
     ];
 
     return {
         messages: [
             {
                 type: 'flex',
-                altText: 'ออกรหัสผู้ใช้งานแล้ว',
+                altText: `ออกรหัสผู้ใช้งานแล้ว${requestNo ? ` ${requestNo}` : ''} · ${systemName}`,
                 contents: {
                     type: 'bubble',
                     size: 'mega',

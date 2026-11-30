@@ -184,7 +184,8 @@ export const updateUserCredentials = async ({ params, body, user, set, request, 
             if (cid.length === 13) {
                 try {
                     await sendCredentialIssuedAlert(cid, {
-                        requestNo: `ADMIN-${targetId}`,
+                        kind: 'reset',
+                        requesterName: String(target.name ?? '').trim() || undefined,
                         username: newUsername ?? target.username,
                         password: newPassword!,
                         systemName: 'PYHOS-EXP',

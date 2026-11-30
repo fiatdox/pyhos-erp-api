@@ -405,7 +405,8 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
     try {
         // 1) ตรวจสถานะปัจจุบัน — ต้องเป็น pending เท่านั้น
         const [reqInfo] = await core_kon`
-            SELECT r.id, r.request_no, r.status, r.requester_name, s.name_th AS system_name
+            SELECT r.id, r.request_no, r.status, r.requester_name, r.position_name, r.department,
+                   to_char(r.request_date, 'YYYY-MM-DD') AS request_date, s.name_th AS system_name
             FROM it_user_requests r
             JOIN it_user_systems s ON r.system_id = s.id
             WHERE r.id = ${params.id} AND r.is_active = 'Y'
@@ -427,6 +428,12 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
             await sendCredentialIssuedAlert(citizenId, {
                 username,
                 password,
+                kind: 'issued',
+                requestNo: reqInfo.request_no ?? undefined,
+                requestDate: reqInfo.request_date,
+                requesterName: reqInfo.requester_name ?? undefined,
+                positionName: reqInfo.position_name ?? undefined,
+                department: reqInfo.department ?? undefined,
                 systemName: reqInfo.system_name ?? undefined,
                 issuedBy: issuedByName,
                 note: note ?? undefined,
@@ -463,6 +470,10 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
                 systemName: reqInfo.system_name ?? '-',
                 requesterName: reqInfo.requester_name,
                 issuedBy: issuedByName,
+                requestNo: reqInfo.request_no ?? undefined,
+                department: reqInfo.department ?? undefined,
+                requestDate: reqInfo.request_date,
+                note: note ?? undefined,
             });
         } catch (notifyErr: any) {
             console.error('[issueCredential] MOPH group notify failed:', notifyErr.message);
