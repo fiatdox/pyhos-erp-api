@@ -77,6 +77,8 @@ export interface LeaveQuota {
     remaining: number;
     /** อายุงานยังไม่ถึงเกณฑ์ขั้นต่ำของประเภทเจ้าหน้าที่ (เช่น ข้าราชการบรรจุไม่ถึง 6 เดือน ไม่มีสิทธิ์ลาพักผ่อน) */
     service_short?: { required_months: number; service_months: number };
+    /** สะสมข้ามปีได้สูงสุดกี่วัน (null = ประเภทนี้ไม่สะสม) — แสดงในฟอร์มยื่นลา */
+    carry_over_max_days: number | null;
 }
 
 /** สิทธิ์ต่อปีตามประเภทเจ้าหน้าที่ + อายุงาน (null = ไม่ได้กำหนดสิทธิ์ไว้) */
@@ -120,7 +122,7 @@ const serviceShortFor = async (userId: number, leaveTypeId: number, asOf: string
 
 const leaveQuota = async (userId: number, leaveTypeId: number, fy: number, asOf?: string): Promise<LeaveQuota> => {
     const at = asOf ?? bangkokDate(0);
-    const [balance, entRows, pendingRows, short] = await Promise.all([
+    const [balance, entRows, pendingRows, short, carryRows] = await Promise.all([
         core_kon`
             SELECT carried_in, entitled, used FROM hr_leave_balances
             WHERE user_id = ${userId} AND leave_type_id = ${leaveTypeId} AND fiscal_year = ${fy}`,
@@ -135,6 +137,11 @@ const leaveQuota = async (userId: number, leaveTypeId: number, fy: number, asOf?
                         THEN EXTRACT(YEAR FROM start_date) + 1
                         ELSE EXTRACT(YEAR FROM start_date) END) + 543 = ${fy}`,
         serviceShortFor(userId, leaveTypeId, at),
+        core_kon`
+            SELECT e.carry_over, e.carry_over_max_days FROM hr_leave_entitlements e
+            JOIN users u ON u.user_type_id = e.user_type_id
+            WHERE u.id = ${userId} AND e.leave_type_id = ${leaveTypeId}
+            ORDER BY e.min_service_months ASC LIMIT 1`,
     ]);
 
     const pending = Number(pendingRows[0]?.pending_all ?? 0);
@@ -154,6 +161,7 @@ const leaveQuota = async (userId: number, leaveTypeId: number, fy: number, asOf?
         remaining: hasEntitlement ? entitled - used - pending : 0,
         // HR ตั้งยอดให้เองแล้ว (fromBalance > 0) ถือว่ามีสิทธิ์ ไม่เตือนเรื่องอายุงาน
         ...(short && fromBalance <= 0 ? { service_short: short } : {}),
+        carry_over_max_days: carryRows[0]?.carry_over && carryRows[0].carry_over_max_days != null ? Number(carryRows[0].carry_over_max_days) : null,
     };
 };
 
