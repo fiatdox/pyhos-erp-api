@@ -30,6 +30,7 @@ import { itBiaRoutes } from "./routes/itBiaRoutes";
 import { itRiskRegisterRoutes } from "./routes/itRiskRegisterRoutes";
 import { itExecutiveRoutes } from "./routes/itExecutiveRoutes";
 import { itThirdPartyRoutes } from "./routes/itThirdPartyRoutes";
+import { genHousingRoutes } from "./routes/genHousingRoutes";
 import { loggerMiddleware } from "./middlewares/loggerMiddleware";
 import { startLeaveRolloverJob } from "./services/leaveRollover";
 import { startLeaveNotifyJob } from "./services/leaveNotify";
@@ -68,6 +69,7 @@ const app = new Elysia()
           { name: 'MFA', description: 'ตั้งค่าการยืนยันตัวตนสองชั้น (OTP ผ่าน Line หมอพร้อม) — เฉพาะ ADMIN' },
           { name: 'UserCredential', description: 'จัดการ username / รหัสผ่าน / เลขบัตรประชาชนของบุคลากร — เฉพาะ ADMIN และ IT_STAFF' },
           { name: 'HrdTravel', description: 'เดินทางไปราชการ (งานพัฒนาทรัพยากรบุคคล HRD) — ตั้งค่าเบี้ยเลี้ยง เฉพาะ ADMIN และ HRD' },
+          { name: 'GeneralHousing', description: 'ขอห้องพัก/บ้านพักเจ้าหน้าที่ (งานบริหารงานทั่วไป) — ผ่านสายบังคับบัญชา แล้วเจ้าหน้าที่ดูแลบ้านพักบันทึกผล' },
         ],
         components: {
           securitySchemes: {
@@ -115,6 +117,7 @@ const app = new Elysia()
   .use(itRiskRegisterRoutes)
   .use(itExecutiveRoutes)
   .use(itThirdPartyRoutes)
+  .use(genHousingRoutes)
   //.get("/", () => "Hello Elysia")
   .listen(process.env.PORT || 5000);
 
