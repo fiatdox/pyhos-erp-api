@@ -77,7 +77,7 @@ const assetSummary = (assets: any[], risks: any[], today: string) => {
 
     return {
         totals: {
-            held: held.length, value: value(held), disposed: assets.length - held.length,
+            held: held.length, value: value(held),
             in_use: held.filter(a => a.status_group === 'in_use').length, repair: held.filter(a => a.status_group === 'repair').length,
             pending: held.filter(a => a.status_group === 'pending').length,
             expired: held.filter(a => a.age_state === 'expired').length, soon: held.filter(a => a.age_state === 'soon').length,
