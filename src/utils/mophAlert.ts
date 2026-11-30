@@ -23,6 +23,50 @@ function maskPassword(password: string): string {
     return `${head}${dots}${tail}`;
 }
 
+// ── ส่วนท้ายข้อความแจ้งผู้แจ้งซ่อม (ใช้ร่วมทุกแบบ) ────────────────────────────────
+// ขั้นตอนถัดไป / สิ่งที่ผู้แจ้งทำได้ + ช่องทางติดตามสถานะและติดต่อไอที
+// และใส่ชื่อครุภัณฑ์ในข้อความบนหน้าจอล็อก ให้รู้ว่าเป็นงานซ่อมเครื่องไหนโดยไม่ต้องเปิดอ่าน
+/** ช่องทางติดต่องานไอที แสดงท้ายข้อความ — ตั้งใน .env (IT_CONTACT_TEXT) เช่น "กลุ่มงานเทคโนโลยีสารสนเทศ โทร 1234" */
+const IT_CONTACT = process.env.IT_CONTACT_TEXT?.trim() || 'กลุ่มงานเทคโนโลยีสารสนเทศ โรงพยาบาลพะเยา';
+
+const escHtml = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+
+export function withRepairGuide(tpl: any, opt: { requestId: number; equipmentName?: string; next: (string | false | null | undefined)[] }): any {
+    const next = opt.next.filter(Boolean) as string[];
+    const track = `ติดตามสถานะได้ที่เมนูแจ้งซ่อม ใน PYHOS-EXP (เลขคำร้อง #${opt.requestId})`;
+    const contact = `สอบถามเพิ่มเติม ติดต่อ ${IT_CONTACT}`;
+    const body = tpl?.messages?.[0]?.contents?.body;
+    if (body?.contents) {
+        if (next.length) body.contents.push({
+            type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: '#111827', paddingAll: '12px', cornerRadius: 'md', spacing: 'sm',
+            contents: [
+                { type: 'text', text: 'ขั้นตอนถัดไป', size: 'sm', weight: 'bold', color: '#f8fafc' },
+                ...next.map((t, i) => ({
+                    type: 'box', layout: 'baseline', spacing: 'sm',
+                    contents: [
+                        { type: 'text', text: next.length > 1 ? `${i + 1}.` : '•', size: 'sm', color: '#cbd5e1', flex: 0 },
+                        { type: 'text', text: t, size: 'sm', color: '#cbd5e1', wrap: true, flex: 1 },
+                    ],
+                })),
+            ],
+        });
+        body.contents.push(
+            { type: 'text', text: track, size: 'xs', color: '#94a3b8', margin: 'lg', wrap: true },
+            { type: 'text', text: contact, size: 'xs', color: '#94a3b8', margin: 'xs', wrap: true },
+        );
+    }
+    if (typeof tpl.message_html === 'string') {
+        tpl.message_html = tpl.message_html.replace(/<\/div>$/, '')
+            + (next.length ? `<p><b>ขั้นตอนถัดไป</b></p><ol>${next.map(t => `<li>${escHtml(t)}</li>`).join('')}</ol>` : '')
+            + `<p>${escHtml(track)}<br/>${escHtml(contact)}</p></div>`;
+    }
+    const eq = opt.equipmentName?.trim();
+    if (eq && typeof tpl.message_text === 'string') tpl.message_text = tpl.message_text.replace(`#${opt.requestId}`, `#${opt.requestId} (${eq})`);
+    const alt = tpl?.messages?.[0];
+    if (eq && typeof alt?.altText === 'string') alt.altText = alt.altText.replace(`#${opt.requestId}`, `#${opt.requestId} (${eq})`).slice(0, 400);
+    return tpl;
+}
+
 // Change Password Template
 function buildChangePasswordTemplate(newPassword: string): object {
     const { thaiDate, thaiTime } = formatThaiDate(new Date());
@@ -214,7 +258,13 @@ function buildRepairRejectedTemplate(data: RepairRejectedData): object {
 }
 
 export async function sendRepairRejectedAlert(idCard: string, data: RepairRejectedData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairRejectedTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairRejectedTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: [
+            'หากอุปกรณ์ยังมีปัญหา ส่งคำร้องใหม่พร้อมรายละเอียดหรือรูปภาพเพิ่มเติม',
+            `สอบถามเหตุผลเพิ่มเติมได้ที่ไอที โดยอ้างอิงเลขคำร้อง #${data.requestId}`,
+        ],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -346,7 +396,14 @@ function buildRepairReceivedTemplate(data: RepairReceivedData): object {
 }
 
 export async function sendRepairReceivedAlert(idCard: string, data: RepairReceivedData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairReceivedTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairReceivedTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: [
+            'ช่างกำลังดำเนินการ ระบบจะแจ้งท่านเมื่อมีความคืบหน้าหรือซ่อมเสร็จ',
+            data.estimatedCompletionDate && `คาดว่าจะเสร็จภายในวันที่ ${formatThaiDate(new Date(data.estimatedCompletionDate)).thaiDate}`,
+            'หากในเครื่องมีข้อมูลสำคัญที่ต้องสำรอง หรือต้องใช้รหัสผ่านเข้าเครื่อง กรุณาแจ้งช่าง',
+        ],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -474,7 +531,13 @@ function buildRepairExtensionTemplate(data: RepairExtensionData): object {
 }
 
 export async function sendRepairExtensionAlert(idCard: string, data: RepairExtensionData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairExtensionTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairExtensionTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: [
+            `กำหนดเสร็จใหม่วันที่ ${formatThaiDate(new Date(data.newCompletionDate)).thaiDate} ระบบจะแจ้งท่านอีกครั้งเมื่อซ่อมเสร็จ`,
+            'หากงานเร่งด่วนและต้องการเครื่องสำรองระหว่างรอ กรุณาติดต่อไอที',
+        ],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -594,7 +657,12 @@ function buildHeaderApproveTemplate(data: HeaderApproveAlertData): object {
 }
 
 export async function sendHeaderApproveAlert(idCard: string, data: HeaderApproveAlertData): Promise<void> {
-    const payload = { cid: [idCard], ...buildHeaderApproveTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildHeaderApproveTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: data.headerApprove === 1
+            ? ['คำร้องเข้าสู่ขั้นตอนถัดไปแล้ว ระบบจะแจ้งท่านเมื่อมีผลการพิจารณาหรือความคืบหน้า']
+            : [`สอบถามเหตุผลหรือแนวทางอื่นได้ที่ไอที โดยอ้างอิงเลขคำร้อง #${data.requestId}`],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -738,7 +806,12 @@ function buildMissionApproveTemplate(data: MissionApproveAlertData): object {
 }
 
 export async function sendMissionApproveAlert(idCard: string, data: MissionApproveAlertData): Promise<void> {
-    const payload = { cid: [idCard], ...buildMissionApproveTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildMissionApproveTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: data.missionApprove === 1
+            ? [data.nextStatusName && `ขั้นตอนถัดไป: ${data.nextStatusName}`, 'ระบบจะแจ้งท่านเมื่อมีความคืบหน้า']
+            : [`สอบถามเหตุผลหรือแนวทางอื่นได้ที่ไอที โดยอ้างอิงเลขคำร้อง #${data.requestId}`],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -864,7 +937,13 @@ function buildRepairPrTemplate(data: RepairPrAlertData): object {
 }
 
 export async function sendRepairPrAlert(idCard: string, data: RepairPrAlertData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairPrTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairPrTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: [
+            data.nextStatusName ? `ขั้นตอนถัดไป: ${data.nextStatusName}` : 'เจ้าหน้าที่จะนำใบ PR พร้อมเอกสารเสนอผู้อำนวยการพิจารณา',
+            'ระบบจะแจ้งท่านเมื่อได้รับอะไหล่หรือซ่อมเสร็จ',
+        ],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -985,7 +1064,10 @@ function buildRepairProgressTemplate(data: RepairProgressAlertData): object {
 }
 
 export async function sendRepairProgressAlert(idCard: string, data: RepairProgressAlertData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairProgressTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairProgressTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: ['ช่างยังดำเนินการต่อ ระบบจะแจ้งท่านอีกครั้งเมื่อซ่อมเสร็จ'],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -1096,7 +1178,13 @@ function buildRepairCompletedTemplate(data: RepairCompletedAlertData): object {
 }
 
 export async function sendRepairCompletedAlert(idCard: string, data: RepairCompletedAlertData): Promise<void> {
-    const payload = { cid: [idCard], ...buildRepairCompletedTemplate(data) };
+    const payload = { cid: [idCard], ...withRepairGuide(buildRepairCompletedTemplate(data), {
+        requestId: data.requestId, equipmentName: data.equipmentName,
+        next: [
+            'ตรวจสอบว่าอุปกรณ์ใช้งานได้ตามปกติ',
+            `หากยังพบปัญหา ติดต่อไอทีโดยอ้างอิงเลขคำร้อง #${data.requestId} ไม่ต้องส่งคำร้องใหม่`,
+        ],
+    }) };
     const res = await fetch(MOPH_ALERTING_URL, {
         method: 'POST',
         headers: MOPH_HEADERS,
@@ -1123,9 +1211,6 @@ export interface CredentialIssuedData {
     issuedBy?: string;
     note?: string;
 }
-
-/** ช่องทางติดต่องานไอที แสดงท้ายข้อความ — ตั้งใน .env (IT_CONTACT_TEXT) เช่น "กลุ่มงานเทคโนโลยีสารสนเทศ โทร 1234" */
-const IT_CONTACT = process.env.IT_CONTACT_TEXT?.trim() || 'กลุ่มงานเทคโนโลยีสารสนเทศ โรงพยาบาลพะเยา';
 
 export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
     const { thaiDate, thaiTime } = formatThaiDate(new Date());

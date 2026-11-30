@@ -370,6 +370,10 @@ export interface RepairAssessmentData {
     partsUsed?: string;
     replacementRecommendation?: string;
     externalServiceDetail?: string;
+    location?: string;
+    ward?: string;          // หอผู้ป่วย/หน่วยงานของผู้แจ้ง
+    problemDescription?: string;
+    requestedAt?: string;
 }
 
 function buildRepairAssessmentTemplate(data: RepairAssessmentData): object {
@@ -378,7 +382,9 @@ function buildRepairAssessmentTemplate(data: RepairAssessmentData): object {
         requestId, equipmentNumber, equipmentName,
         assessmentName, assessmentDetail, processStatusName,
         technicianName, partsUsed, replacementRecommendation, externalServiceDetail,
+        location, ward, problemDescription, requestedAt,
     } = data;
+    const requestedThai = requestedAt ? formatThaiDate(new Date(requestedAt)) : null;
 
     const toRow = (row: { label: string; value: string }) => ({
         type: 'box',
@@ -393,7 +399,11 @@ function buildRepairAssessmentTemplate(data: RepairAssessmentData): object {
         { label: 'เลขคำร้อง', value: `#${requestId}` },
         { label: 'วันที่', value: thaiDate },
         { label: 'เวลา', value: `${thaiTime} น.` },
+        ...(requestedThai ? [{ label: 'วันที่ส่งซ่อม', value: `${requestedThai.thaiDate} ${requestedThai.thaiTime} น.` }] : []),
         { label: 'ครุภัณฑ์', value: `${equipmentName} (${equipmentNumber})` },
+        ...(location ? [{ label: 'สถานที่', value: location }] : []),
+        ...(ward ? [{ label: 'หอผู้ป่วย/หน่วยงาน', value: ward }] : []),
+        ...(problemDescription ? [{ label: 'อาการ', value: problemDescription }] : []),
         { label: 'ผลการประเมิน', value: assessmentName },
         { label: 'รายละเอียด', value: assessmentDetail },
         ...(partsUsed ? [{ label: 'อะไหล่ที่ใช้', value: partsUsed }] : []),

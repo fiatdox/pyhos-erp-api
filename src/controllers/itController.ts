@@ -1311,6 +1311,7 @@ export const updateRepairAssessment = async ({ params, body, user, set }: any) =
 
         const [notifyInfo] = await core_kon`
             SELECT r.equipment_number, r.equipment_name,
+                   r.location, ${WARD_SQL()} AS ward, r.problem_description, r.created_at,
                    ia.assessment_name,
                    ps.name AS process_status_name,
                    CONCAT(u.pname, u.fname, ' ', u.lname) AS technician_name
@@ -1333,6 +1334,10 @@ export const updateRepairAssessment = async ({ params, body, user, set }: any) =
                 partsUsed: payload.parts_used ?? undefined,
                 replacementRecommendation: payload.replacement_recommendation ?? undefined,
                 externalServiceDetail: payload.external_service_detail ?? undefined,
+                location: notifyInfo.location ?? undefined,
+                ward: notifyInfo.ward ?? undefined,
+                problemDescription: notifyInfo.problem_description ?? undefined,
+                requestedAt: notifyInfo.created_at ? new Date(notifyInfo.created_at).toISOString() : undefined,
             }).catch((err: any) => console.error('[MOPH Notify] Repair Assessment failed:', err.message));
         }
 
