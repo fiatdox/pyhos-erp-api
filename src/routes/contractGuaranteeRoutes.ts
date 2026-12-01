@@ -2,7 +2,7 @@ import { Elysia, t } from 'elysia';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import {
     cancelContract, cancelPayable, completeTask, createAmendment, createContract, createContractDocument, createContractVendor,
-    createDefect, createGuarantee, deleteContract, deleteGuarantee, createInspection, createPayable, createPayablePayment, decideReturn, getContractById, getContractMe, getContractMeta,
+    createDefect, createGuarantee, deleteContract, deleteGuarantee, createInspection, createPayable, createPayablePayment, decideReturn, getContractById, getContractAnalytics, getContractCashflow, getContractMe, getContractMeta,
     getContractOverview, getContractReturns, getContractRules, getContracts, getContractUserOptions, getContractVendors,
     getGuarantees, getPayablePayments, getPayables, getVendorById, getWarrantyBoard, payoutGuarantee, proposeReturn, replaceContractStaff, updateContract, updateContractDocument,
     updateContractRule, updateContractVendor, updateDefect, updateGuarantee, updatePayable, voidPayablePayment,
@@ -19,6 +19,8 @@ export const contractGuaranteeRoutes = new Elysia({ prefix: '/api/v1/contracts' 
     .get('/me', getContractMe, { detail })
     .get('/overview', getContractOverview, { detail })
     .get('/meta', getContractMeta, { detail })
+    .get('/analytics', getContractAnalytics, { detail: { ...detail, description: 'วิเคราะห์เชิงลึก: ความเสี่ยงรายสัญญา งานค้าง SLA แนวโน้ม ผู้รับจ้าง และภาระงานเจ้าหน้าที่พัสดุ' } })
+    .get('/cashflow', getContractCashflow, { detail: { ...detail, description: 'เงินจ่ายออกรายเดือน: จ่ายจริง 12 เดือน และที่ต้องจ่าย 6 เดือนข้างหน้า แยกความแน่นอน · ผู้บริหาร พัสดุ การเงิน' } })
     .get('/warranty-board', getWarrantyBoard, { detail: { ...detail, description: 'วันหมดประกันสำหรับผู้บริหาร ไม่มียอดเงิน' } })
     .get('/user-options', getContractUserOptions, { query: t.Object({ search: t.Optional(t.String()) }), detail })
     .get('/rules', getContractRules, { detail })

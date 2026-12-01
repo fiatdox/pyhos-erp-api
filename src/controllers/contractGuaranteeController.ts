@@ -44,6 +44,7 @@ interface Access {
     isExecutive: boolean;
     procurement: boolean;
     finance: boolean;
+    procHead: boolean;        // หัวหน้า/รักษาการกลุ่มงานพัสดุ — ดูภาระงานเจ้าหน้าที่พัสดุได้ทุกคน
     canEditRules: boolean;
     editContracts: boolean;   // เพิ่ม/แก้ไขสัญญา ผู้รับผิดชอบ เอกสาร = พัสดุ หรือ ADMIN
     editGuarantees: boolean;  // เพิ่ม/แก้ไขหลักประกัน = การเงิน หรือ ADMIN
@@ -73,6 +74,7 @@ const accessOf = async (uid: number): Promise<Access> => {
     const finance = !isAdmin && (major === rules.fin_major_id || headOf(rules.fin_major_id) || roleNames.includes('FINANCE'));
     return {
         uid, isAdmin, isDirector, isExecutive: isDirector || missionHead.length > 0, procurement, finance,
+        procHead: headOf(rules.proc_major_id),
         canEditRules: isAdmin,
         editContracts: isAdmin || procurement,
         editGuarantees: isAdmin || finance,
@@ -111,6 +113,11 @@ const audit = (sql: Sql, a: { actor: number; action: string; entity: string; ent
     sql`INSERT INTO ctr_audit_log (actor_id, action, entity, entity_id, contract_id, before_data, after_data)
         VALUES (${a.actor}, ${a.action}, ${a.entity}, ${a.entity_id ?? null}, ${a.contract_id ?? null},
                 ${a.before ? sql.json(a.before as any) : null}, ${a.after ? sql.json(a.after as any) : null})`;
+
+const checkCategory = async (sql: Sql, category: string | null) => {
+    if (category == null) return;
+    check((await sql`SELECT 1 FROM ctr_expense_categories WHERE key = ${category} AND is_active`).length > 0, 'กรุณาเลือกหมวดค่าใช้จ่าย', 'category');
+};
 
 // ปรับกำหนดงานที่ยังเปิดอยู่ตามวันหมดประกันที่เจ้าหน้าที่ตั้ง เรียกทุกครั้งที่วันที่ของสัญญาเปลี่ยน
 const syncTasks = async (sql: Sql, contractId: number, rules: Rules) => {
@@ -173,6 +180,7 @@ export const getContractMe = wrap(async ({ user }) => {
                 executive: a.isAdmin || a.isExecutive,
                 settings: a.seeAll,
                 vendors: a.seeAll,
+                analytics: a.seeAll,
             },
         },
     };
@@ -256,9 +264,23 @@ export const getContractOverview = wrap(async ({ user }) => {
     return { success: true, data: { tasks, rules, summary: { contracts, by_duty: byDuty, money, kpi, charts: { stages, expiry, by_type: byType } } } };
 });
 
-export const getContractMeta = wrap(async () => {
-    const [majors, rules] = await Promise.all([core_kon`SELECT major_id, name FROM majors WHERE is_active = 'Y' ORDER BY name`, loadRules()]);
-    return { success: true, data: { majors, defaults: { warranty_months: rules.default_warranty_months ?? 0 } } };
+// เจ้าหน้าที่พัสดุที่เลือกเป็นผู้รับผิดชอบสัญญาได้ = บุคลากรที่ยังทำงานในกลุ่มงานพัสดุ
+const procOfficers = (rules: Rules) => core_kon`
+    SELECT u.id, CONCAT(u.pname, u.fname, ' ', u.lname) AS name, up.position_name
+    FROM users u LEFT JOIN user_positions up ON up.user_position_id = u.user_position_id
+    WHERE u.is_active = 'Y' AND (u.major_id = ${rules.proc_major_id ?? -1}
+          OR u.id IN (SELECT supervisor_id FROM majors WHERE major_id = ${rules.proc_major_id ?? -1}
+                      UNION SELECT acting_supervisor_id FROM majors WHERE major_id = ${rules.proc_major_id ?? -1}))
+    ORDER BY u.fname`;
+
+export const getContractMeta = wrap(async ({ user }) => {
+    const a = await accessOf(Number(user.id));
+    const rules = await loadRules();
+    const [majors, categories] = await Promise.all([
+        core_kon`SELECT major_id, name FROM majors WHERE is_active = 'Y' ORDER BY name`,
+        core_kon`SELECT key, label FROM ctr_expense_categories WHERE is_active ORDER BY sort, key`,
+    ]);
+    return { success: true, data: { majors, categories, officers: a.seeAll ? await procOfficers(rules) : [], defaults: { warranty_months: rules.default_warranty_months ?? 0 } } };
 });
 
 // วันหมดประกันทุกสัญญาสำหรับผู้บริหาร — ไม่มียอดเงินและข้อมูลผู้ติดต่อ
@@ -277,6 +299,356 @@ export const getWarrantyBoard = wrap(async ({ user }) => {
     return {
         success: true,
         data: rows.map((r: any) => ({ ...r, due_state: r.status === 'active' && r.warranty_end_date ? dueState(r.warranty_end_date, rules, today) : null })),
+    };
+});
+
+// ═══════════════ วิเคราะห์เชิงลึก (พัสดุ การเงิน ADMIN) ═══════════════
+// ความเสี่ยงรายสัญญา: น้ำหนักบอกว่าเรื่องไหนทำให้คืนหลักประกันช้าหรือผิดระเบียบได้มากกว่า
+const riskOf = (r: any, today: string) => {
+    const f: { key: string; weight: number }[] = [];
+    if (r.return_status && r.return_due && r.return_due < today) f.push({ key: 'return_overdue', weight: 4 });
+    if (r.overdue_tasks > 0) f.push({ key: 'overdue_tasks', weight: 3 + Math.min(3, Math.floor((r.max_overdue_days ?? 0) / 30)) });
+    if (r.expiring_guarantees > 0) f.push({ key: 'guarantee_expiring', weight: 3 });
+    if (r.open_defects > 0) f.push({ key: 'open_defects', weight: 2 + ((r.oldest_defect_days ?? 0) > 30 ? 1 : 0) });
+    if (r.accepted_date && r.guarantee_count === 0) f.push({ key: 'no_guarantee', weight: 2 });
+    if (!r.warranty_end_date) f.push({ key: 'no_t', weight: 2 });
+    if (r.missing_docs > 0) f.push({ key: 'missing_docs', weight: 2 });
+    if (!r.has_committee) f.push({ key: 'no_committee', weight: 1 });
+    if (!r.has_custodian) f.push({ key: 'no_custodian', weight: 1 });
+    if (r.near_tasks > 0) f.push({ key: 'near_tasks', weight: 1 });
+    const score = f.reduce((s, x) => s + x.weight, 0);
+    return { flags: f.map(x => x.key), score, level: score >= 6 ? 'high' : score >= 3 ? 'medium' : score > 0 ? 'low' : 'none' };
+};
+
+const stageOf = (r: any, today: string) =>
+    r.return_status === 'approved' ? 'approved' : r.return_status === 'pending' ? 'pending'
+        : !r.warranty_end_date ? 'no_t' : r.warranty_end_date > today ? 'warranty' : 'expired';
+
+// วันที่ตามเวลาไทยของคอลัมน์ timestamptz
+const bkk = (col: string) => core_kon.unsafe(`(${col} AT TIME ZONE 'Asia/Bangkok')::date`);
+
+export const getContractAnalytics = wrap(async ({ user }) => {
+    const a = await accessOf(Number(user.id));
+    need(a.seeAll);
+    const rules = await loadRules();
+    const today = todayBkk();
+    const near = addDays(today, rules.near_due_days!);
+    const in30 = addDays(today, 30);
+    const in90 = addDays(today, 90);
+    const yearAgo = addDays(today, -365);
+    const ago90 = addDays(today, -90);
+    const margin = rules.guarantee_margin_days!;
+    const doneDay = bkk('t.done_at');
+    // ดูภาระงานเจ้าหน้าที่ได้ทุกคน = ผอ. หัวหน้าพัสดุ ADMIN ส่วนเจ้าหน้าที่ทั่วไปเห็นเฉพาะของตนเอง
+    const seeAllStaff = a.isAdmin || a.isDirector || a.procHead;
+
+    const [contracts, openTasks, sla, trend, vendors, [cycle], [defectStats], watch, workload, [counts]] = await Promise.all([
+        core_kon`
+            SELECT c.id, c.contract_no, c.project_name, c.work_type, c.accepted_date::text, c.warranty_end_date::text,
+                   c.vendor_id, v.name AS vendor_name, c.owner_major_id, COALESCE(m.name, 'ไม่ระบุหน่วยงาน') AS owner_major_name,
+                   c.officer_id, (SELECT CONCAT(u.pname, u.fname, ' ', u.lname) FROM users u WHERE u.id = c.officer_id) AS officer_name,
+                   c.contract_value::float8 AS contract_value,
+                   COALESCE(g.held, 0)::float8 AS held_amount, COALESCE(g.n_all, 0)::int AS guarantee_count, COALESCE(g.expiring, 0)::int AS expiring_guarantees,
+                   COALESCE(t.overdue, 0)::int AS overdue_tasks, COALESCE(t.near, 0)::int AS near_tasks, COALESCE(t.open, 0)::int AS open_tasks,
+                   t.max_late AS max_overdue_days, t.next_due::text AS next_due, t.next_task,
+                   COALESCE(d.open, 0)::int AS open_defects, d.oldest AS oldest_defect_days,
+                   (SELECT count(*)::int FROM proc_contract_documents x WHERE x.contract_id = c.id AND x.check_result = 'missing') AS missing_docs,
+                   EXISTS (SELECT 1 FROM proc_contract_staff s WHERE s.contract_id = c.id AND s.duty IN ('committee', 'supervisor')) AS has_committee,
+                   EXISTS (SELECT 1 FROM proc_contract_staff s WHERE s.contract_id = c.id AND s.duty = 'custodian') AS has_custodian,
+                   r.status AS return_status, r.due_date::text AS return_due
+            FROM proc_contracts c
+            JOIN proc_vendors v ON v.id = c.vendor_id
+            LEFT JOIN majors m ON m.major_id = c.owner_major_id
+            LEFT JOIN LATERAL (
+                SELECT sum(x.amount) FILTER (WHERE x.status = 'held') AS held, count(*) AS n_all,
+                       count(*) FILTER (WHERE x.status = 'held' AND x.expiry_date IS NOT NULL AND c.warranty_end_date IS NOT NULL
+                                          AND x.expiry_date <= c.warranty_end_date + ${margin}::int) AS expiring
+                FROM fin_guarantees x WHERE x.contract_id = c.id) g ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT count(*) AS open,
+                       count(*) FILTER (WHERE x.due_date < ${today}::date) AS overdue,
+                       count(*) FILTER (WHERE x.due_date >= ${today}::date AND x.due_date <= ${near}::date) AS near,
+                       max(${today}::date - x.due_date) FILTER (WHERE x.due_date < ${today}::date) AS max_late,
+                       min(x.due_date) AS next_due, (array_agg(x.title ORDER BY x.due_date, x.id))[1] AS next_task
+                FROM ctr_tasks x WHERE x.contract_id = c.id AND x.status = 'open') t ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT count(*) AS open, max(${today}::date - x.found_date) AS oldest
+                FROM proc_contract_defects x WHERE x.contract_id = c.id AND x.fixed_date IS NULL) d ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT x.status, x.due_date FROM proc_contract_returns x
+                WHERE x.contract_id = c.id AND x.status IN ('pending', 'approved') ORDER BY x.id DESC LIMIT 1) r ON TRUE
+            WHERE c.status = 'active'
+            ORDER BY c.id DESC LIMIT 2000`,
+        core_kon`
+            SELECT t.id, t.contract_id, t.code, t.round, t.title, t.duty, t.due_date::text, (${today}::date - t.due_date) AS late_days,
+                   c.contract_no, c.project_name, COALESCE(m.name, 'ไม่ระบุหน่วยงาน') AS owner_major_name,
+                   (SELECT CONCAT(u.pname, u.fname, ' ', u.lname) FROM users u WHERE u.id = c.officer_id) AS officer_name,
+                   (SELECT string_agg(DISTINCT CONCAT(u.pname, u.fname, ' ', u.lname), ', ') FROM proc_contract_staff s JOIN users u ON u.id = s.user_id
+                    WHERE s.contract_id = t.contract_id AND (s.duty = t.duty OR (t.duty = 'committee' AND s.duty IN ('committee', 'supervisor')))) AS assignees,
+                   CASE WHEN t.code = 'APPROVE_RETURN' THEN NOT EXISTS (SELECT 1 FROM proc_contract_returns r WHERE r.contract_id = t.contract_id AND r.status = 'pending')
+                        WHEN t.code = 'PAY_RETURN' THEN NOT EXISTS (SELECT 1 FROM proc_contract_returns r WHERE r.contract_id = t.contract_id AND r.status = 'approved')
+                        ELSE FALSE END AS waiting
+            FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id LEFT JOIN majors m ON m.major_id = c.owner_major_id
+            WHERE t.status = 'open' AND c.status = 'active'
+            ORDER BY t.due_date, t.id LIMIT 2000`,
+        core_kon`
+            SELECT t.code, min(t.duty) AS duty,
+                   count(*) FILTER (WHERE t.status = 'done' AND t.done_at >= ${yearAgo}::date)::int AS done,
+                   count(*) FILTER (WHERE t.status = 'done' AND t.done_at >= ${yearAgo}::date AND ${doneDay} <= t.due_date)::int AS on_time,
+                   COALESCE((avg(${doneDay} - t.due_date) FILTER (WHERE t.status = 'done' AND t.done_at >= ${yearAgo}::date AND ${doneDay} > t.due_date))::float8, 0) AS avg_late_days,
+                   count(*) FILTER (WHERE t.status = 'open' AND c.status = 'active')::int AS open,
+                   count(*) FILTER (WHERE t.status = 'open' AND c.status = 'active' AND t.due_date < ${today}::date)::int AS overdue
+            FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id
+            WHERE t.status <> 'cancelled' GROUP BY t.code`,
+        core_kon`
+            WITH mo AS (
+                SELECT to_char(d, 'YYYY-MM') AS month
+                FROM generate_series(date_trunc('month', ${today}::date) - interval '11 months', date_trunc('month', ${today}::date), interval '1 month') d)
+            SELECT mo.month,
+                   (SELECT count(*) FROM proc_contracts c WHERE c.status <> 'cancelled' AND to_char(c.accepted_date, 'YYYY-MM') = mo.month)::int AS accepted,
+                   (SELECT count(*) FROM proc_contract_returns r WHERE to_char(${bkk('r.proposed_at')}, 'YYYY-MM') = mo.month)::int AS proposed,
+                   (SELECT count(*) FROM fin_guarantee_payouts p WHERE to_char(p.paid_date, 'YYYY-MM') = mo.month)::int AS paid,
+                   (SELECT COALESCE(sum(p.net_amount), 0) FROM fin_guarantee_payouts p WHERE to_char(p.paid_date, 'YYYY-MM') = mo.month)::float8 AS paid_amount,
+                   (SELECT count(*) FROM proc_contract_defects d WHERE to_char(d.found_date, 'YYYY-MM') = mo.month)::int AS defects_found,
+                   (SELECT count(*) FROM proc_contract_defects d WHERE to_char(d.fixed_date, 'YYYY-MM') = mo.month)::int AS defects_fixed,
+                   (SELECT count(*) FROM ctr_tasks t WHERE t.status = 'done' AND to_char(${doneDay}, 'YYYY-MM') = mo.month)::int AS tasks_done,
+                   (SELECT count(*) FROM ctr_tasks t WHERE t.status = 'done' AND to_char(${doneDay}, 'YYYY-MM') = mo.month AND ${doneDay} > t.due_date)::int AS tasks_late
+            FROM mo ORDER BY mo.month`,
+        core_kon`
+            SELECT v.id, v.name, x.contracts, x.active, x.value,
+                   COALESCE(d.total, 0)::int AS defects, COALESCE(d.open, 0)::int AS open_defects, d.avg_fix_days, d.oldest_open_days,
+                   COALESCE(i.total, 0)::int AS inspections, COALESCE(i.failed, 0)::int AS failed_inspections,
+                   COALESCE(g.held, 0)::float8 AS held_amount
+            FROM proc_vendors v
+            JOIN LATERAL (
+                SELECT count(*)::int AS contracts, count(*) FILTER (WHERE c.status = 'active')::int AS active, COALESCE(sum(c.contract_value), 0)::float8 AS value
+                FROM proc_contracts c WHERE c.vendor_id = v.id AND c.status <> 'cancelled') x ON x.contracts > 0
+            LEFT JOIN LATERAL (
+                SELECT count(*) AS total, count(*) FILTER (WHERE d.fixed_date IS NULL) AS open,
+                       (avg(d.fixed_date - d.found_date) FILTER (WHERE d.fixed_date IS NOT NULL))::float8 AS avg_fix_days,
+                       max(${today}::date - d.found_date) FILTER (WHERE d.fixed_date IS NULL) AS oldest_open_days
+                FROM proc_contract_defects d JOIN proc_contracts c ON c.id = d.contract_id WHERE c.vendor_id = v.id AND c.status <> 'cancelled') d ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT count(*) AS total, count(*) FILTER (WHERE i.result = 'defect') AS failed
+                FROM proc_contract_inspections i JOIN proc_contracts c ON c.id = i.contract_id WHERE c.vendor_id = v.id AND c.status <> 'cancelled') i ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT sum(g.amount) AS held FROM fin_guarantees g JOIN proc_contracts c ON c.id = g.contract_id WHERE c.vendor_id = v.id AND g.status = 'held') g ON TRUE
+            ORDER BY COALESCE(d.total, 0) DESC, x.contracts DESC, v.name LIMIT 300`,
+        core_kon`
+            SELECT count(*)::int AS n,
+                   count(*) FILTER (WHERE last_paid <= due_date)::int AS on_time,
+                   (avg(last_paid - warranty_end_date))::float8 AS avg_days_from_t,
+                   (avg(last_paid - released_date))::float8 AS avg_days_from_release,
+                   (avg(approve_days))::float8 AS avg_approve_days
+            FROM (SELECT r.id, r.due_date, r.released_date, c.warranty_end_date,
+                         ${bkk('r.decided_at')} - ${bkk('r.proposed_at')} AS approve_days, max(p.paid_date) AS last_paid
+                  FROM proc_contract_returns r JOIN proc_contracts c ON c.id = r.contract_id AND c.status = 'returned'
+                  JOIN fin_guarantees g ON g.contract_id = c.id JOIN fin_guarantee_payouts p ON p.guarantee_id = g.id
+                  WHERE r.status = 'approved'
+                  GROUP BY r.id, r.due_date, r.released_date, c.warranty_end_date, r.decided_at, r.proposed_at
+                  HAVING max(p.paid_date) >= ${yearAgo}::date) x`,
+        core_kon`
+            SELECT count(*) FILTER (WHERE d.fixed_date IS NOT NULL AND d.fixed_date >= ${yearAgo}::date)::int AS fixed,
+                   (avg(d.fixed_date - d.found_date) FILTER (WHERE d.fixed_date IS NOT NULL AND d.fixed_date >= ${yearAgo}::date))::float8 AS avg_fix_days,
+                   (avg(d.notified_vendor_date - d.found_date) FILTER (WHERE d.notified_vendor_date IS NOT NULL AND d.found_date >= ${yearAgo}::date))::float8 AS avg_notify_days
+            FROM proc_contract_defects d JOIN proc_contracts c ON c.id = d.contract_id WHERE c.status <> 'cancelled'`,
+        core_kon`
+            SELECT g.id, g.contract_id, c.contract_no, c.project_name, v.name AS vendor_name, g.guarantee_type, g.bank_name, g.doc_no,
+                   g.amount::float8 AS amount, g.expiry_date::text, c.warranty_end_date::text, (g.expiry_date - ${today}::date) AS days_left,
+                   (c.warranty_end_date IS NOT NULL AND g.expiry_date <= c.warranty_end_date + ${margin}::int) AS too_soon
+            FROM fin_guarantees g JOIN proc_contracts c ON c.id = g.contract_id JOIN proc_vendors v ON v.id = c.vendor_id
+            WHERE g.status = 'held' AND c.status = 'active' AND g.expiry_date IS NOT NULL
+              AND (g.expiry_date <= ${in90}::date OR (c.warranty_end_date IS NOT NULL AND g.expiry_date <= c.warranty_end_date + ${margin}::int))
+            ORDER BY g.expiry_date LIMIT 500`,
+        // ภาระงานเจ้าหน้าที่พัสดุ: งานในมือนับจากสัญญาที่รับผิดชอบ ผลงานนับจากสิ่งที่ลงมือทำจริงในระบบ (ปิดงาน เสนอคืน ลงทะเบียน บันทึก)
+        core_kon`
+            WITH staff AS (
+                SELECT u.id FROM users u WHERE u.is_active = 'Y' AND u.major_id = ${rules.proc_major_id ?? -1}
+                UNION SELECT c.officer_id FROM proc_contracts c WHERE c.officer_id IS NOT NULL AND c.status = 'active')
+            SELECT * FROM (
+                SELECT s.id AS user_id, CONCAT(u.pname, u.fname, ' ', u.lname) AS name, up.position_name, u.is_active = 'Y' AS is_active,
+                       (SELECT count(*) FROM proc_contracts c WHERE c.officer_id = s.id AND c.status = 'active')::int AS active_contracts,
+                       (SELECT COALESCE(sum(c.contract_value), 0) FROM proc_contracts c WHERE c.officer_id = s.id AND c.status = 'active')::float8 AS active_value,
+                       (SELECT count(*) FROM proc_contracts c WHERE c.officer_id = s.id AND c.status = 'active' AND c.warranty_end_date IS NULL)::int AS no_t,
+                       (SELECT count(*) FROM proc_contracts c WHERE c.officer_id = s.id AND c.status = 'returned' AND c.updated_at >= ${yearAgo}::date)::int AS closed_12m,
+                       (SELECT count(*) FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id
+                        WHERE c.officer_id = s.id AND c.status = 'active' AND t.status = 'open' AND t.duty = 'procurement')::int AS open_tasks,
+                       (SELECT count(*) FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id
+                        WHERE c.officer_id = s.id AND c.status = 'active' AND t.status = 'open' AND t.duty = 'procurement' AND t.due_date < ${today}::date)::int AS overdue_tasks,
+                       (SELECT count(*) FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id
+                        WHERE c.officer_id = s.id AND c.status = 'active' AND t.status = 'open' AND t.duty = 'procurement'
+                          AND t.due_date >= ${today}::date AND t.due_date <= ${in30}::date)::int AS due_30,
+                       (SELECT count(*) FROM ctr_tasks t JOIN proc_contracts c ON c.id = t.contract_id
+                        WHERE c.officer_id = s.id AND c.status = 'active' AND t.status = 'open' AND t.duty <> 'procurement' AND t.due_date < ${today}::date)::int AS others_overdue,
+                       (SELECT count(*) FROM proc_contract_defects d JOIN proc_contracts c ON c.id = d.contract_id
+                        WHERE c.officer_id = s.id AND c.status = 'active' AND d.fixed_date IS NULL)::int AS open_defects,
+                       (SELECT count(*) FROM ctr_tasks t WHERE t.done_by = s.id AND t.status = 'done' AND t.done_at >= ${yearAgo}::date)::int AS done_12m,
+                       (SELECT count(*) FROM ctr_tasks t WHERE t.done_by = s.id AND t.status = 'done' AND t.done_at >= ${yearAgo}::date AND ${doneDay} <= t.due_date)::int AS done_on_time_12m,
+                       (SELECT (avg(${doneDay} - t.due_date) FILTER (WHERE ${doneDay} > t.due_date))::float8 FROM ctr_tasks t
+                        WHERE t.done_by = s.id AND t.status = 'done' AND t.done_at >= ${yearAgo}::date) AS avg_late_days,
+                       (SELECT count(*) FROM proc_contract_returns r WHERE r.proposed_by = s.id AND r.proposed_at >= ${yearAgo}::date)::int AS proposed_12m,
+                       (SELECT count(*) FROM proc_contracts c WHERE c.created_by = s.id AND c.created_at >= ${yearAgo}::date)::int AS registered_12m,
+                       (SELECT count(*) FROM ctr_audit_log l WHERE l.actor_id = s.id AND l.created_at >= ${ago90}::date)::int AS actions_90d,
+                       (SELECT max(l.created_at) FROM ctr_audit_log l WHERE l.actor_id = s.id) AS last_action_at
+                FROM staff s JOIN users u ON u.id = s.id LEFT JOIN user_positions up ON up.user_position_id = u.user_position_id
+                ${seeAllStaff ? core_kon`` : core_kon`WHERE s.id = ${a.uid}`}) w
+            ORDER BY w.active_contracts DESC, w.open_tasks DESC, w.name`,
+        core_kon`
+            SELECT count(*) FILTER (WHERE status = 'returned')::int AS returned,
+                   count(*) FILTER (WHERE status = 'active' AND officer_id IS NULL)::int AS no_officer
+            FROM proc_contracts`,
+    ]);
+
+    const rows = (contracts as any[]).map(r => ({ ...r, stage: stageOf(r, today), ...riskOf(r, today) }));
+    // แยกตามหน่วยงานเจ้าของโครงการและประเภทงาน คำนวณจากรายการสัญญาชุดเดียวกัน ตัวเลขจึงตรงกันทุกตาราง
+    const group = (key: (r: any) => string) => {
+        const m = new Map<string, any>();
+        for (const r of rows) {
+            const k = key(r);
+            const g = m.get(k) ?? { key: k, active: 0, value: 0, held: 0, overdue_tasks: 0, open_defects: 0, high_risk: 0 };
+            g.active++; g.value += r.contract_value ?? 0; g.held += r.held_amount; g.overdue_tasks += r.overdue_tasks; g.open_defects += r.open_defects;
+            if (r.level === 'high') g.high_risk++;
+            m.set(k, g);
+        }
+        return [...m.values()].sort((x, y) => y.active - x.active);
+    };
+    return {
+        success: true,
+        data: {
+            today, rules,
+            can_see_all_staff: seeAllStaff,
+            counts: { ...counts, active: rows.length },
+            contracts: rows,
+            open_tasks: (openTasks as any[]).map(t => ({ ...t, due_state: dueState(t.due_date, rules, today) })),
+            sla, trend, vendors, cycle, defects: defectStats, guarantee_watch: watch,
+            by_major: group(r => r.owner_major_name),
+            by_work_type: group(r => r.work_type),
+            workload,
+        },
+    };
+});
+
+// ═══════════════ เงินจ่ายออกรายเดือน: จ่ายจริง และที่ต้องจ่ายต่อไป (ผู้บริหาร พัสดุ การเงิน ADMIN) ═══════════════
+// นับเป็นเงินจ่ายออกเฉพาะ: ชำระหนี้ผู้รับจ้าง + คืนหลักประกันที่เป็นเงินสด
+// หนังสือค้ำประกันธนาคารคืนเป็นเอกสาร ไม่ใช่เงินออก จึงแยกแสดงต่างหาก
+// ความแน่นอนของยอดล่วงหน้า:
+//   committed = มีใบแจ้งหนี้และวันครบกำหนด หรือได้อนุมัติคืนหลักประกันแล้ว
+//   expected  = เสนอคืนหลักประกันแล้ว รออนุมัติ
+//   projected = คาดจากกำหนดในสัญญา (วันหมดประกัน + จำนวนวันคืน) ยังไม่มีใครเสนอ
+const monthOf = (iso: string) => iso.slice(0, 7);
+const addMonthsYm = (ym: string, n: number) => {
+    const [y, m] = ym.split('-').map(Number) as [number, number];
+    const t = y * 12 + (m - 1) + n;
+    return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, '0')}`;
+};
+
+export const getContractCashflow = wrap(async ({ user }) => {
+    const a = await accessOf(Number(user.id));
+    need(a.seeAll || a.isExecutive);
+    const today = todayBkk();
+    const cur = monthOf(today);
+    const first = addMonthsYm(cur, -11), last = addMonthsYm(cur, 6);
+    const from = `${first}-01`;
+    const accFrom = `${addMonthsYm(cur, -6)}-01`;
+
+    const [payPaid, gPaid, payOpen, gHeld, accuracy] = await Promise.all([
+        core_kon`
+            SELECT to_char(y.paid_date, 'YYYY-MM') AS month, COALESCE(p.category, c.category) AS category, m.name AS major_name,
+                   COALESCE(sum(y.amount), 0)::float8 AS amount, count(*)::int AS n
+            FROM fin_payable_payments y JOIN fin_payables p ON p.id = y.payable_id
+            LEFT JOIN proc_contracts c ON c.id = p.contract_id LEFT JOIN majors m ON m.major_id = c.owner_major_id
+            WHERE y.voided_at IS NULL AND y.paid_date >= ${from}::date AND y.paid_date <= ${today}::date
+            GROUP BY 1, 2, 3`,
+        core_kon`
+            SELECT to_char(p.paid_date, 'YYYY-MM') AS month, g.guarantee_type, p.method, c.category, m.name AS major_name,
+                   COALESCE(sum(p.net_amount), 0)::float8 AS amount, count(*)::int AS n
+            FROM fin_guarantee_payouts p JOIN fin_guarantees g ON g.id = p.guarantee_id
+            JOIN proc_contracts c ON c.id = g.contract_id LEFT JOIN majors m ON m.major_id = c.owner_major_id
+            WHERE p.paid_date >= ${from}::date AND p.paid_date <= ${today}::date
+            GROUP BY 1, 2, 3, 4, 5`,
+        core_kon`
+            SELECT p.id, p.vendor_id, v.name AS vendor_name, p.description, p.invoice_no, p.invoice_date::text, p.due_date::text,
+                   c.contract_no, COALESCE(p.category, c.category) AS category, m.name AS major_name, (p.amount - COALESCE(x.paid, 0))::float8 AS amount
+            FROM fin_payables p JOIN proc_vendors v ON v.id = p.vendor_id LEFT JOIN proc_contracts c ON c.id = p.contract_id
+            LEFT JOIN majors m ON m.major_id = c.owner_major_id
+            LEFT JOIN LATERAL (SELECT sum(y.amount) AS paid FROM fin_payable_payments y WHERE y.payable_id = p.id AND y.voided_at IS NULL) x ON TRUE
+            WHERE p.cancelled_at IS NULL AND p.amount - COALESCE(x.paid, 0) > 0
+            ORDER BY p.due_date NULLS LAST, p.id LIMIT 3000`,
+        core_kon`
+            SELECT g.id, g.contract_id, c.contract_no, c.project_name, c.category, (SELECT name FROM majors WHERE major_id = c.owner_major_id) AS major_name,
+                   v.id AS vendor_id, v.name AS vendor_name, g.guarantee_type, g.amount::float8 AS amount,
+                   c.warranty_end_date::text, r.status AS return_status, r.due_date::text AS return_due, t.due_date::text AS task_due
+            FROM fin_guarantees g JOIN proc_contracts c ON c.id = g.contract_id JOIN proc_vendors v ON v.id = c.vendor_id
+            LEFT JOIN LATERAL (SELECT x.status, x.due_date FROM proc_contract_returns x WHERE x.contract_id = c.id AND x.status IN ('pending', 'approved') ORDER BY x.id DESC LIMIT 1) r ON TRUE
+            LEFT JOIN LATERAL (SELECT x.due_date FROM ctr_tasks x WHERE x.contract_id = c.id AND x.code = 'PAY_RETURN' AND x.status = 'open' LIMIT 1) t ON TRUE
+            WHERE g.status = 'held' AND c.status = 'active'
+            ORDER BY g.id LIMIT 3000`,
+        // ความตรงกำหนด 6 เดือนที่ผ่านมา: ยอดที่ครบกำหนดในเดือนนั้น จ่ายทันวันครบกำหนดเท่าไร และจ่ายภายในสิ้นเดือนเท่าไร
+        core_kon`
+            SELECT to_char(p.due_date, 'YYYY-MM') AS month, count(*)::int AS n, sum(p.amount)::float8 AS scheduled,
+                   COALESCE(sum((SELECT sum(y.amount) FROM fin_payable_payments y WHERE y.payable_id = p.id AND y.voided_at IS NULL AND y.paid_date <= p.due_date)), 0)::float8 AS on_time,
+                   COALESCE(sum((SELECT sum(y.amount) FROM fin_payable_payments y WHERE y.payable_id = p.id AND y.voided_at IS NULL
+                                 AND y.paid_date < (date_trunc('month', p.due_date) + interval '1 month')::date)), 0)::float8 AS by_month_end
+            FROM fin_payables p
+            WHERE p.cancelled_at IS NULL AND p.due_date >= ${accFrom}::date AND p.due_date < ${`${cur}-01`}::date
+            GROUP BY 1 ORDER BY 1`,
+    ]);
+
+    // รายการที่ต้องจ่ายต่อไป: ระบุเดือนที่ต้องจ่าย เลยกำหนดแล้วนับเข้าเดือนนี้ (ต้องจ่ายทันที)
+    type Item = { kind: 'payable' | 'guarantee'; id: number; vendor_name: string; title: string; ref: string | null; due_date: string | null; amount: number; certainty: string; overdue: boolean; month: string | null; cash: boolean; category: string | null; major_name: string | null };
+    const items: Item[] = [];
+    for (const p of payOpen as any[]) {
+        const due = p.due_date as string | null;
+        items.push({
+            kind: 'payable', id: p.id, vendor_name: p.vendor_name, title: p.description,
+            ref: [p.invoice_no && `ใบแจ้งหนี้ ${p.invoice_no}`, p.contract_no && `สัญญา ${p.contract_no}`].filter(Boolean).join(' · ') || null,
+            due_date: due, amount: p.amount, certainty: due ? 'committed' : 'no_due', overdue: !!due && due < today, month: due ? (due < today ? cur : monthOf(due)) : null, cash: true,
+            category: p.category, major_name: p.major_name,
+        });
+    }
+    for (const g of gHeld as any[]) {
+        const due = (g.return_due ?? g.task_due) as string | null;
+        const certainty = g.return_status === 'approved' ? 'committed' : g.return_status === 'pending' ? 'expected' : due ? 'projected' : 'no_due';
+        items.push({
+            kind: 'guarantee', id: g.id, vendor_name: g.vendor_name, title: `คืนหลักประกัน ${g.project_name}`, ref: `สัญญา ${g.contract_no}`,
+            due_date: due, amount: g.amount, certainty, overdue: !!due && due < today, month: due ? (due < today ? cur : monthOf(due)) : null, cash: g.guarantee_type === 'cash',
+            category: g.category, major_name: g.major_name,
+        });
+    }
+
+    const months = [];
+    for (let k = -11; k <= 6; k++) {
+        const m = addMonthsYm(cur, k);
+        const paidPay = (payPaid as any[]).filter(x => x.month === m);
+        const gRows = (gPaid as any[]).filter(x => x.month === m);
+        const cashG = gRows.filter(x => x.guarantee_type === 'cash');
+        const plan = items.filter(i => i.cash && i.month === m && !i.overdue);
+        const sumC = (c: string) => plan.filter(i => i.certainty === c).reduce((s, i) => s + i.amount, 0);
+        months.push({
+            month: m, phase: k < 0 ? 'past' : k === 0 ? 'current' : 'future',
+            paid_payables: k <= 0 ? paidPay.reduce((s, x) => s + x.amount, 0) : 0,
+            paid_guarantees: k <= 0 ? cashG.reduce((s, x) => s + x.amount, 0) : 0,
+            bank_guarantees_returned: k <= 0 ? gRows.filter(x => x.guarantee_type !== 'cash').reduce((s, x) => s + x.n, 0) : 0,
+            committed: k >= 0 ? sumC('committed') : 0,
+            expected: k >= 0 ? sumC('expected') : 0,
+            projected: k >= 0 ? sumC('projected') : 0,
+            overdue: k === 0 ? items.filter(i => i.cash && i.overdue).reduce((s, i) => s + i.amount, 0) : 0,
+        });
+    }
+
+    return {
+        success: true,
+        data: {
+            today, current_month: cur, months,
+            items: items.filter(i => i.month == null || i.month <= last).sort((x, y) => (x.due_date ?? '9999').localeCompare(y.due_date ?? '9999')),
+            accuracy,
+            // จ่ายจริงรายเดือน แยกหมวดและหน่วยงาน (เฉพาะเงินสด) ให้หน้าจอรวมตามมุมที่เลือก
+            paid_breakdown: [
+                ...(payPaid as any[]).map(x => ({ month: x.month, kind: 'payable', category: x.category, major_name: x.major_name, amount: x.amount })),
+                ...(gPaid as any[]).filter(x => x.guarantee_type === 'cash').map(x => ({ month: x.month, kind: 'guarantee', category: x.category, major_name: x.major_name, amount: x.amount })),
+            ],
+            non_cash_held: items.filter(i => !i.cash).length,
+        },
     };
 });
 
@@ -382,7 +754,7 @@ export const updateContractVendor = wrap(async ({ user, params, body }) => {
 
 // ═══════════════ เจ้าหนี้ ═══════════════
 const payableRows = (where: any) => core_kon`
-    SELECT p.id, p.vendor_id, v.name AS vendor_name, p.contract_id, c.contract_no, p.source_module, p.source_ref, p.description, p.invoice_no,
+    SELECT p.id, p.vendor_id, v.name AS vendor_name, p.contract_id, c.contract_no, p.category, p.source_module, p.source_ref, p.description, p.invoice_no,
            p.invoice_date::text, p.due_date::text, p.amount::float8 AS amount, p.cancelled_at, p.cancel_reason,
            COALESCE(x.paid, 0)::float8 AS paid_amount, (p.amount - COALESCE(x.paid, 0))::float8 AS balance, x.last_paid::text AS last_paid_date
     FROM fin_payables p
@@ -474,10 +846,19 @@ const payableValues = (b: any) => {
         contract_id: b.contract_id == null ? null : Number(b.contract_id),
         source_module: text(b.source_module),
         source_ref: text(b.source_ref),
+        category: text(b.category),
     };
     check(Number.isFinite(v.amount) && v.amount > 0, 'จำนวนเงินต้องมากกว่า 0', 'amount');
     if (v.due_date) check(v.due_date >= v.invoice_date, 'วันครบกำหนดต้องไม่ก่อนวันที่ใบแจ้งหนี้', 'due_date');
     return v;
+};
+
+// ไม่เลือกหมวด แต่ผูกสัญญา = ใช้หมวดของสัญญา
+const payableCategory = async (sql: Sql, category: string | null, contractId: number | null) => {
+    await checkCategory(sql, category);
+    if (category != null || contractId == null) return category;
+    const [c] = await sql`SELECT category FROM proc_contracts WHERE id = ${contractId}`;
+    return (c?.category as string | null) ?? null;
 };
 
 // ยอดเจ้าหนี้เกินวงเงินสัญญาอาจถูกต้องได้ (มีบันทึกแก้ไขวงเงิน) จึงเตือน ไม่ห้าม
@@ -504,6 +885,7 @@ export const createPayable = wrap(async ({ user, body }) => {
     const data = await core_kon.begin(async (sql: Sql) => {
         check(Number.isInteger(vendorId) && (await sql`SELECT 1 FROM proc_vendors WHERE id = ${vendorId}`).length > 0, 'กรุณาเลือกผู้รับจ้าง', 'vendor_id');
         await checkPayableContract(sql, v.contract_id, vendorId);
+        v.category = await payableCategory(sql, v.category, v.contract_id);
         const [r] = await sql`INSERT INTO fin_payables ${sql({ ...v, vendor_id: vendorId, created_by: uid, updated_by: uid })} RETURNING id`;
         await audit(sql, { actor: uid, action: 'create', entity: 'fin_payables', entity_id: r.id, contract_id: v.contract_id, after: { ...v, vendor_id: vendorId } });
         return { id: r.id, over_contract: await overContract(sql, v.contract_id) };
@@ -512,7 +894,7 @@ export const createPayable = wrap(async ({ user, body }) => {
 });
 
 const lockPayable = async (sql: Sql, id: number) => {
-    const [p] = await sql`SELECT id, vendor_id, contract_id, amount::float8 AS amount, cancelled_at, description, invoice_no, invoice_date::text, due_date::text FROM fin_payables WHERE id = ${id} FOR UPDATE`;
+    const [p] = await sql`SELECT id, vendor_id, contract_id, category, amount::float8 AS amount, cancelled_at, description, invoice_no, invoice_date::text, due_date::text FROM fin_payables WHERE id = ${id} FOR UPDATE`;
     if (!p) throw new Bad(404, 'ไม่พบรายการเจ้าหนี้');
     if (p.cancelled_at) throw new Bad(409, 'รายการนี้ถูกยกเลิกแล้ว');
     const [{ paid }] = await sql`SELECT COALESCE(sum(amount), 0)::float8 AS paid FROM fin_payable_payments WHERE payable_id = ${id} AND voided_at IS NULL`;
@@ -528,6 +910,7 @@ export const updatePayable = wrap(async ({ user, params, body }) => {
         const before = await lockPayable(sql, id);
         check(v.amount >= before.paid, `จำนวนเงินต้องไม่น้อยกว่ายอดที่จ่ายแล้ว (${before.paid})`, 'amount');
         await checkPayableContract(sql, v.contract_id, Number(before.vendor_id));
+        v.category = await payableCategory(sql, v.category, v.contract_id);
         await sql`UPDATE fin_payables SET ${sql({ ...v, updated_by: uid })}, updated_at = NOW() WHERE id = ${id}`;
         await audit(sql, { actor: uid, action: 'update', entity: 'fin_payables', entity_id: id, contract_id: v.contract_id, before, after: v });
         return { over_contract: await overContract(sql, v.contract_id) };
@@ -594,7 +977,8 @@ export const getContracts = wrap(async ({ user, query }) => {
     const seeAll = a.seeAll && (!duties || a.isAdmin || (query?.duty === 'custodian' && a.procurement));
     const rows = await core_kon`
         SELECT c.id, c.contract_no, c.project_name, c.work_type, c.status, c.accepted_date::text, c.warranty_end_date::text,
-               c.warranty_months, v.name AS vendor_name, m.name AS owner_major_name,
+               c.warranty_months, c.category, v.name AS vendor_name, m.name AS owner_major_name,
+               c.officer_id, (SELECT CONCAT(u.pname, u.fname, ' ', u.lname) FROM users u WHERE u.id = c.officer_id) AS officer_name,
                c.contract_value::float8 AS contract_value,
                (SELECT COALESCE(sum(g.amount), 0)::float8 FROM fin_guarantees g WHERE g.contract_id = c.id AND g.status = 'held') AS held_amount,
                (SELECT min(t.due_date)::text FROM ctr_tasks t WHERE t.contract_id = c.id AND t.status = 'open') AS next_due,
@@ -635,6 +1019,8 @@ const contractValues = async (b: any) => {
         vendor_id: Number(b.vendor_id),
         contract_value: b.contract_value == null ? null : Number(b.contract_value),
         owner_major_id: b.owner_major_id == null ? null : Number(b.owner_major_id),
+        officer_id: b.officer_id == null || b.officer_id === '' ? null : Number(b.officer_id),
+        category: text(b.category),
         signed_date: optDate(b.signed_date, 'signed_date'),
         delivered_date: optDate(b.delivered_date, 'delivered_date'),
         accepted_date: optDate(b.accepted_date, 'accepted_date'),
@@ -644,8 +1030,10 @@ const contractValues = async (b: any) => {
         special_terms: text(b.special_terms),
     };
     check(['construction', 'purchase', 'hire', 'maintenance'].includes(v.work_type), 'กรุณาเลือกประเภทงาน', 'work_type');
+    await checkCategory(core_kon, v.category);
     check((await core_kon`SELECT 1 FROM proc_vendors WHERE id = ${v.vendor_id}`).length > 0, 'กรุณาเลือกผู้รับจ้าง', 'vendor_id');
     check(v.contract_value == null || v.contract_value >= 0, 'วงเงินต้องไม่ติดลบ', 'contract_value');
+    if (v.officer_id != null) check(Number.isInteger(v.officer_id) && (await core_kon`SELECT 1 FROM users WHERE id = ${v.officer_id} AND is_active = 'Y'`).length > 0, 'กรุณาเลือกเจ้าหน้าที่พัสดุผู้รับผิดชอบ', 'officer_id');
     check(Number.isInteger(v.warranty_months) && v.warranty_months >= 0 && v.warranty_months <= 600, 'ระยะประกันต้องเป็นจำนวนเดือน', 'warranty_months');
     check(v.periodic_months == null || (Number.isInteger(v.periodic_months) && v.periodic_months > 0), 'รอบตรวจต้องเป็นจำนวนเดือน', 'periodic_months');
     // ลำดับวันที่ผิดเป็นต้นเหตุหลักของการแจ้งเตือนผิดเวลา จึงกันตั้งแต่ตอนกรอก
@@ -666,7 +1054,8 @@ export const createContract = wrap(async ({ user, body }) => {
     const v = await contractValues(body);
     const rules = await loadRules();
     const id = await core_kon.begin(async (sql: Sql) => {
-        const [r] = await sql`INSERT INTO proc_contracts ${sql({ ...v, created_by: uid, updated_by: uid })} RETURNING id`;
+        // ไม่ระบุผู้รับผิดชอบ = ผู้ลงทะเบียนสัญญาเป็นผู้รับผิดชอบ
+        const [r] = await sql`INSERT INTO proc_contracts ${sql({ ...v, officer_id: v.officer_id ?? uid, created_by: uid, updated_by: uid })} RETURNING id`;
         await syncTasks(sql, r.id, rules);
         await audit(sql, { actor: uid, action: 'create', entity: 'proc_contracts', entity_id: r.id, contract_id: r.id, after: v });
         return r.id;
@@ -682,8 +1071,10 @@ export const updateContract = wrap(async ({ user, params, body }) => {
     await core_kon.begin(async (sql: Sql) => {
         await activeContract(sql, id);
         if (await hasLiveReturn(sql, id)) throw new Bad(409, 'มีเรื่องเสนอคืนค้างอยู่ ต้องให้ผู้อนุมัติส่งกลับก่อนจึงแก้ไขสัญญาได้');
-        const [before] = await sql`SELECT contract_no, project_name, work_type, vendor_id, contract_value, owner_major_id, signed_date::text, delivered_date::text, accepted_date::text, warranty_end_date::text, warranty_months, periodic_months, special_terms FROM proc_contracts WHERE id = ${id}`;
-        await sql`UPDATE proc_contracts SET ${sql({ ...v, updated_by: uid })}, updated_at = NOW() WHERE id = ${id}`;
+        const [before] = await sql`SELECT contract_no, project_name, work_type, category, vendor_id, contract_value, owner_major_id, officer_id, signed_date::text, delivered_date::text, accepted_date::text, warranty_end_date::text, warranty_months, periodic_months, special_terms FROM proc_contracts WHERE id = ${id}`;
+        // ไม่ส่งผู้รับผิดชอบมา = คงคนเดิม
+        const { officer_id, ...rest } = v;
+        await sql`UPDATE proc_contracts SET ${sql({ ...rest, ...(officer_id != null ? { officer_id } : {}), updated_by: uid })}, updated_at = NOW() WHERE id = ${id}`;
         await syncTasks(sql, id, rules);
         await audit(sql, { actor: uid, action: 'update', entity: 'proc_contracts', entity_id: id, contract_id: id, before, after: v });
     });
@@ -751,7 +1142,8 @@ export const getContractById = wrap(async ({ user, params }) => {
     const directorReview = a.isDirector && (await core_kon`SELECT 1 FROM proc_contract_returns WHERE contract_id = ${id} LIMIT 1`).length > 0;
     const money = a.seeAll || myDuties.includes('approver') || directorReview;
     const [c] = await core_kon`
-        SELECT c.id, c.contract_no, c.project_name, c.work_type, c.vendor_id, c.owner_major_id, m.name AS owner_major_name,
+        SELECT c.id, c.contract_no, c.project_name, c.work_type, c.category, c.vendor_id, c.owner_major_id, m.name AS owner_major_name,
+               c.officer_id, (SELECT CONCAT(u.pname, u.fname, ' ', u.lname) FROM users u WHERE u.id = c.officer_id) AS officer_name,
                c.contract_value::float8 AS contract_value, c.signed_date::text, c.delivered_date::text, c.accepted_date::text,
                c.warranty_months, c.warranty_end_date::text, c.periodic_months, c.special_terms,
                c.status, c.cancel_reason, v.name AS vendor_name, v.tax_id AS vendor_tax_id, v.contact_name AS vendor_contact, v.phone AS vendor_phone
