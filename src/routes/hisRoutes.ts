@@ -11,7 +11,7 @@ export const hisRoutes = new Elysia({ prefix: '/api/v1/his' })
     .use(authMiddleware)
     .use(requireRoles(...IT_ROLES))
     .get('/sessions', getSessions, {
-        detail: { tags: ['HIS'], summary: 'ดึงรายการ session ที่ online อยู่', description: 'ดึง onlineid, kskloginname, computername, servername, client_version, department จากตาราง onlineuser' }
+        detail: { tags: ['HIS'], summary: 'ดึงรายการ session ที่ online อยู่', description: 'ดึง onlineid, kskloginname, fullname (ชื่อผู้ใช้งานจาก opduser), computername, servername, client_version, department จากตาราง onlineuser' }
     })
     .delete('/sessions/:sessionId', deleteSession, {
         params: t.Object({ sessionId: t.String() }),

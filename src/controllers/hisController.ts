@@ -3,7 +3,9 @@ import { hisPool } from '../db/db';
 
 export const getSessions = async () => {
     const [rows] = await hisPool.query(
-        'SELECT onlineid, kskloginname, computername, servername, client_version, department FROM onlineuser'
+        `SELECT o.onlineid, o.kskloginname, u.name AS fullname, o.computername, o.servername, o.client_version, o.department
+         FROM onlineuser o
+         LEFT JOIN opduser u ON u.loginname = o.kskloginname`
     );
     return rows;
 };
