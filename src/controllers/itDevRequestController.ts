@@ -41,6 +41,7 @@ const MAX_BYTES = 10 * 1024 * 1024;   // เท่าเพดาน body ขอ
 const MAX_FILES = 10;                 // ต่อคำขอ (รวมทุกไฟล์ของผู้ขอ)
 const MAX_TEXT = 5000;
 
+const hasKey = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 const fail = (set: any, status: number, message: string, field?: string) => { set.status = status; return { success: false, message, ...(field ? { field } : {}) }; };
 const str = (v: unknown, max: number) => { const s = String(v ?? '').trim(); return s ? s.slice(0, max) : null; };
 const dateOrNull = (v: unknown) => { const s = String(v ?? '').trim(); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null; };
@@ -75,7 +76,7 @@ function checkFile(file: File): { ext: string } | { error: string } {
 }
 function checkTechFile(file: File): { ext: string } | { error: string } {
     const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
-    if (!Object.hasOwn(TECH_MIME, ext)) return { error: `${file.name}: รองรับรูปภาพ (PNG/JPG), PDF, Word, Excel, PowerPoint, draw.io และ SQL` };
+    if (!hasKey(TECH_MIME, ext)) return { error: `${file.name}: รองรับรูปภาพ (PNG/JPG), PDF, Word, Excel, PowerPoint, draw.io และ SQL` };
     if (file.size > MAX_BYTES) return { error: `${file.name}: ไฟล์มีขนาดเกิน 10MB` };
     return { ext };
 }
@@ -244,7 +245,7 @@ export const uploadDevRequestFile = async ({ params, body, user, set }: any) => 
     try {
         const acc = await loadAccessible(Number(params.id), uid);
         if (!acc) return fail(set, 404, 'ไม่พบคำขอ');
-        const techKind = Object.hasOwn(TECH_KINDS, String(body?.kind)) ? String(body.kind) : null;
+        const techKind = hasKey(TECH_KINDS, String(body?.kind)) ? String(body.kind) : null;
         if (techKind) {
             if (!acc.staff || !await canEditPlan(uid, acc.r.assigned_to)) return fail(set, 403, 'แนบเอกสารเทคนิคได้เฉพาะผู้รับงานหรือหัวหน้าเท่านั้น');
             if (!PLAN_EDITABLE.has(acc.r.status)) return fail(set, 400, 'คำขอนี้ปิดแล้ว แนบเอกสารไม่ได้');
@@ -289,7 +290,7 @@ export const getDevRequestFile = async ({ params, user, set }: any) => {
         const acc = await loadAccessible(Number(params.id), Number(user.id));
         if (!acc) return fail(set, 404, 'ไม่พบไฟล์');
         const [f] = await core_kon`SELECT kind, file_name, original_name, mime FROM it_dev_request_files WHERE id = ${Number(params.fileId)} AND request_id = ${acc.r.id}`;
-        if (!f || (!acc.staff && Object.hasOwn(TECH_KINDS, f.kind))) return fail(set, 404, 'ไม่พบไฟล์');
+        if (!f || (!acc.staff && hasKey(TECH_KINDS, f.kind))) return fail(set, 404, 'ไม่พบไฟล์');
         const file = Bun.file(join(UPLOAD_DIR, String(f.file_name).split(/[\\/]/).pop()!));
         if (!(await file.exists())) return fail(set, 404, 'ไม่พบไฟล์ในเซิร์ฟเวอร์');
         set.headers['content-type'] = f.mime;
@@ -309,7 +310,7 @@ export const deleteDevRequestFile = async ({ params, user, set }: any) => {
         const acc = await loadAccessible(Number(params.id), uid);
         if (!acc) return fail(set, 404, 'ไม่พบไฟล์');
         const [f] = await core_kon`SELECT id, kind, file_name, original_name, uploaded_by FROM it_dev_request_files WHERE id = ${Number(params.fileId)} AND request_id = ${acc.r.id}`;
-        const tech = f && Object.hasOwn(TECH_KINDS, f.kind) ? TECH_KINDS[f.kind] : null;
+        const tech = f && hasKey(TECH_KINDS, f.kind) ? TECH_KINDS[f.kind] : null;
         if (!f || (tech && !acc.staff)) return fail(set, 404, 'ไม่พบไฟล์');
         if (tech && !await canEditPlan(uid, acc.r.assigned_to)) return fail(set, 403, 'ลบเอกสารเทคนิคได้เฉพาะผู้รับงานหรือหัวหน้าเท่านั้น');
         if (!acc.staff) {
