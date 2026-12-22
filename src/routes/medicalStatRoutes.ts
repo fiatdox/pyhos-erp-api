@@ -2,8 +2,9 @@ import { Elysia, t } from 'elysia';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import {
     getStatMeta, getStatStaff, getStatRequests, getStatRequestById,
-    createStatRequest, reviewStatRequest, deliverStatRequest, getStatFile, getStatDashboard, cancelStatRequest,
+    createStatRequest, reviewStatRequest, deliverStatRequest, getStatFile, cancelStatRequest,
 } from '../controllers/medicalStatController';
+import { getStatDashboard } from '../controllers/medicalStatDashboardController';
 import { getHospitalStat } from '../controllers/medicalHospitalStatController';
 
 const createBody = t.Object({
@@ -39,7 +40,10 @@ export const medicalStatRoutes = new Elysia({ prefix: '/api/v1/medical-stat' })
     // static ก่อน dynamic กัน route conflict
     .get('/meta', getStatMeta, { detail: { tags: ['MedicalStat'] } })
     .get('/staff', getStatStaff, { detail: { tags: ['MedicalStat'] } })
-    .get('/dashboard', getStatDashboard, { detail: { tags: ['MedicalStat'] } })
+    .get('/dashboard', getStatDashboard, {
+        query: t.Object({ fy: t.Optional(t.String()), department: t.Optional(t.String({ maxLength: 200 })), purpose: t.Optional(t.String({ maxLength: 200 })) }),
+        detail: { tags: ['MedicalStat'], description: 'แดชบอร์ดคำขอตามปีงบประมาณ (ข้อมูลรายบุคคลเฉพาะหัวหน้ากลุ่มงานและเจ้าพนักงานเวชสถิติ)' },
+    })
     .get('/hospital', getHospitalStat, {
         query: t.Object({ fy: t.Optional(t.String()) }),
         detail: { tags: ['MedicalStat'], description: 'เวชสถิติโรงพยาบาลจาก HIS ตามปีงบประมาณ (ยอดรวม ไม่มีข้อมูลรายบุคคล)' },
