@@ -7,7 +7,7 @@ import { permissionRoutes, roleRoutes, userRoleRoutes } from "./routes/permissio
 import { hrRoutes } from "./routes/hrRoutes";
 import { itRoutes } from "./routes/itRoutes";
 import { equipmentRoutes, equipmentV2Routes } from "./routes/equipmentRoutes";
-import { hisRoutes } from "./routes/hisRoutes";
+import { hisMySessionRoutes, hisRoutes } from "./routes/hisRoutes";
 import { itRiskRoutes } from "./routes/itRiskRoutes";
 import { itActivityRoutes } from "./routes/itActivityRoutes";
 import { itIncidentReportRoutes } from "./routes/itIncidentReportRoutes";
@@ -98,6 +98,7 @@ const app = new Elysia()
   .use(itRoutes)
   .use(equipmentRoutes)
   .use(equipmentV2Routes)
+  .use(hisMySessionRoutes)
   .use(hisRoutes)
   .use(itRiskRoutes)
   .use(itActivityRoutes)

@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import { requireRoles } from '../middlewares/roleGuard';
 import { getSessions, deleteSession, deleteSessionsBulk } from '../controllers/hisController';
+import { clearMySessions, getMySessions } from '../controllers/hisMySessionController';
 
 // เคลียร์เซสชัน HIS เตะผู้ใช้ HOSxP ออกได้ (รวมแพทย์/พยาบาลระหว่างตรวจ) — เฉพาะเจ้าหน้าที่ IT
 // ทั้งดูรายการและลบ (รายการเปิดเผยชื่อผู้ใช้/เครื่องที่ online อยู่)
@@ -20,4 +21,16 @@ export const hisRoutes = new Elysia({ prefix: '/api/v1/his' })
     .delete('/sessions', deleteSessionsBulk, {
         body: t.Object({ ids: t.Array(t.Union([t.String(), t.Number()])) }),
         detail: { tags: ['HIS'], summary: 'ลบ session แบบกลุ่ม (bulk)', description: 'ส่ง body: { ids: [onlineid, ...] } เพื่อลบหลาย session พร้อมกัน' }
+    });
+
+// ผู้ใช้เคลียร์ session HOSxP ของตัวเอง — ทุกคนที่ล็อกอิน (แยก instance ไม่ให้ติด requireRoles ด้านบน)
+// เจ้าของตรวจจากเลขบัตรประชาชนใน controller
+export const hisMySessionRoutes = new Elysia({ prefix: '/api/v1/his' })
+    .use(authMiddleware)
+    .get('/my-sessions', getMySessions, {
+        detail: { tags: ['HIS'], summary: 'session HOSxP ของฉันที่ค้างอยู่', description: 'จับคู่เลขบัตรประชาชนของผู้ล็อกอินกับทะเบียน doctor ใน HIS' }
+    })
+    .delete('/my-sessions', clearMySessions, {
+        body: t.Object({ ids: t.Array(t.String({ minLength: 1, maxLength: 50 }), { minItems: 1, maxItems: 20 }) }),
+        detail: { tags: ['HIS'], summary: 'เคลียร์ session HOSxP ของตัวเอง', description: 'ลบเฉพาะ session ที่เป็นของผู้ล็อกอิน' }
     });
