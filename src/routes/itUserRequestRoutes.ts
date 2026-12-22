@@ -40,7 +40,7 @@ const IssueBody = t.Object({
 
 const ActionBody = t.Object({
     reason: t.Optional(t.String({ maxLength: 2000 })),
-    actor:  t.String({ minLength: 1, maxLength: 100 }),
+    actor:  t.Optional(t.String({ maxLength: 100 })),   // ไม่ใช้แล้ว (ใช้ผู้ล็อกอินจาก JWT) — รับไว้ให้หน้าเว็บรุ่นเก่า
 });
 
 export const itUserRequestRoutes = new Elysia({ prefix: '/api/v1/it/user-requests' })
@@ -106,7 +106,7 @@ export const itUserRequestRoutes = new Elysia({ prefix: '/api/v1/it/user-request
         body: IssueBody,
         detail: {
             tags: ['IT User Request'],
-            summary: 'ออกรหัสและส่ง username/password ผ่านหมอพร้อม',
+            summary: 'ออกรหัสและส่ง username/password ผ่านหมอพร้อม (เฉพาะงาน IT)',
             description: 'ตรวจสถานะต้องเป็น pending → ส่งหมอพร้อม → สำเร็จจึงตั้ง issued + notified_at. username/password เป็น transient ไม่บันทึก/ไม่ log. ส่งหมอพร้อมไม่สำเร็จคืน 502 (คงสถานะ pending)',
         },
     })
@@ -115,12 +115,12 @@ export const itUserRequestRoutes = new Elysia({ prefix: '/api/v1/it/user-request
     .post('/:id/reject', rejectUserRequest, {
         params: t.Object({ id: t.Numeric() }),
         body: ActionBody,
-        detail: { tags: ['IT User Request'], summary: 'ปฏิเสธคำร้อง (จาก pending → rejected)' },
+        detail: { tags: ['IT User Request'], summary: 'ปฏิเสธคำร้อง (จาก pending → rejected) เฉพาะงาน IT' },
     })
 
     // 6) ยกเลิกคำร้อง → cancelled
     .post('/:id/cancel', cancelUserRequest, {
         params: t.Object({ id: t.Numeric() }),
         body: ActionBody,
-        detail: { tags: ['IT User Request'], summary: 'ยกเลิกคำร้อง (จาก pending → cancelled)' },
+        detail: { tags: ['IT User Request'], summary: 'ยกเลิกคำร้อง (จาก pending → cancelled) เฉพาะงาน IT' },
     });

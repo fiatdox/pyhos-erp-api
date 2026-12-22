@@ -72,10 +72,16 @@ const positionLicense = async (userId: number | null, positionName: string | nul
 const isItStaff = async (userId: number) => {
     const [r] = await core_kon`
         SELECT 1 FROM user_m_users_roles mu JOIN user_roles r ON r.id = mu.role_id
-        WHERE mu.user_id = ${userId} AND UPPER(r.role_name) IN ('ADMIN', 'IT_STAFF')
+        WHERE mu.user_id = ${userId} AND UPPER(r.role_name) IN ('ADMIN', 'IT_STAFF', 'CHIEF_GROUP_IT', 'CHIEF_MISSION_IT')
         LIMIT 1
     `;
     return !!r;
+};
+// ออกรหัส / ปฏิเสธ / ยกเลิกคำร้อง — เฉพาะงาน IT (ตรวจใน controller เพราะ requireRoles มีผลกับทุก route ที่ตามหลัง)
+const denyNonIt = async (user: any, set: any) => {
+    if (user?.id && await isItStaff(Number(user.id))) return null;
+    set.status = 403;
+    return { success: false, error: { code: 'FORBIDDEN', message: 'ดำเนินการได้เฉพาะเจ้าหน้าที่งานคอมพิวเตอร์' } };
 };
 
 // ── แบบยินยอมเงื่อนไขการใช้งาน ───────────────────────────────────────
@@ -381,6 +387,8 @@ export const getUserRequestById = async ({ params, set }: any) => {
 //    username/password เป็น transient: relay เข้าหมอพร้อมเท่านั้น ไม่ persist/ไม่ log
 // ────────────────────────────────────────────────────────────────
 export const issueCredential = async ({ params, body, user, set }: any) => {
+    const denied = await denyNonIt(user, set);
+    if (denied) return denied;
     const username: string = (body?.username ?? '').trim();
     const password: string = body?.password ?? '';
     const morpromTarget = body?.morprom_target ?? {};
@@ -502,7 +510,9 @@ const transitionFromPending = async (
     { params, body, user, set }: any,
     targetStatus: 'rejected' | 'cancelled',
 ) => {
-    const actor: string = (body?.actor ?? user?.id ?? '').toString().trim();
+    const denied = await denyNonIt(user, set);
+    if (denied) return denied;
+    const actor: string = (user?.id ?? '').toString().trim();   // บัญชีที่ล็อกอินจริง ไม่เชื่อค่าจากหน้าเว็บ
     const reason: string | null = (body?.reason ?? '').trim() || null;
 
     if (!actor) {
