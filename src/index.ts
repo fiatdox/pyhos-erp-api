@@ -32,6 +32,7 @@ import { itExecutiveRoutes } from "./routes/itExecutiveRoutes";
 import { itThirdPartyRoutes } from "./routes/itThirdPartyRoutes";
 import { genHousingRoutes } from "./routes/genHousingRoutes";
 import { itHaitRoutes } from "./routes/itHaitRoutes";
+import { itSmartHospitalRoutes } from "./routes/itSmartHospitalRoutes";
 import { loggerMiddleware } from "./middlewares/loggerMiddleware";
 import { startLeaveRolloverJob } from "./services/leaveRollover";
 import { startLeaveNotifyJob } from "./services/leaveNotify";
@@ -120,6 +121,7 @@ const app = new Elysia()
   .use(itThirdPartyRoutes)
   .use(genHousingRoutes)
   .use(itHaitRoutes)
+  .use(itSmartHospitalRoutes)
   //.get("/", () => "Hello Elysia")
   .listen(process.env.PORT || 5000);
 
