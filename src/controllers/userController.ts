@@ -8,8 +8,29 @@ import { checkPassword } from '../utils/passwordStrength';
 import { getUsernamePolicy, evaluateUsername, checkUsername } from '../utils/usernamePolicy';
 import { clientIp } from '../utils/clientIp';
 
+// ── เลขบัตรประชาชน: เห็นเฉพาะงาน IT / HR / ADMIN และเจ้าของข้อมูล ──
+// บุคลากรส่วนใหญ่ใช้เลขบัตรเป็น username จึงต้องซ่อน username ที่เป็นเลข 13 หลักด้วย
+const CITIZEN_ID_ROLES = ['ADMIN', 'HR', 'IT_STAFF', 'CHIEF_GROUP_IT', 'CHIEF_MISSION_IT'];
+const canViewCitizenId = async (viewerId: number) => {
+    const [r] = await core_kon`
+        SELECT 1 FROM user_m_users_roles mu JOIN user_roles r ON r.id = mu.role_id
+        WHERE mu.user_id = ${viewerId} AND UPPER(r.role_name) = ANY(${CITIZEN_ID_ROLES}) LIMIT 1`;
+    return !!r;
+};
+const hideCitizenId = (u: any) => {
+    const hide = (v: any) => (/^\d{13}$/.test(String(v ?? '').trim()) ? null : v);
+    const out = { ...u, id_card: null, username: hide(u.username) };
+    if ('hospital_lc_pid' in u) out.hospital_lc_pid = hide(u.hospital_lc_pid);
+    return out;
+};
+const forViewer = async (rows: any[], viewer: any) => {
+    const me = Number(viewer?.id);
+    if (rows.every(u => Number(u.id) === me) || await canViewCitizenId(me)) return rows;
+    return rows.map(u => (Number(u.id) === me ? u : hideCitizenId(u)));
+};
+
 // ดึงรายชื่อผู้ใช้ทั้งหมด (ไม่ดึง password ออกมาเพื่อความปลอดภัย)
-export const getAllUsers = async ({ set }: any) => {
+export const getAllUsers = async ({ user, set }: any) => {
     try {
         const users = await core_kon`
             SELECT
@@ -29,7 +50,7 @@ export const getAllUsers = async ({ set }: any) => {
             LEFT JOIN user_photos    ph ON ph.user_id          = u.id
             ORDER BY u.id DESC
         `;
-        return { success: true, data: users };
+        return { success: true, data: await forViewer(users, user) };
     } catch (error: any) {
         set.status = 500;
         return { success: false, message: error.message };
@@ -37,7 +58,7 @@ export const getAllUsers = async ({ set }: any) => {
 };
 
 // ดึงข้อมูลผู้ใช้พร้อม join ทุกตาราง lookup ที่เกี่ยวข้อง (คืนทั้ง id และชื่อที่ resolve แล้ว)
-export const getUserInfo = async ({ params, set }: any) => {
+export const getUserInfo = async ({ params, user, set }: any) => {
     try {
         const users = await core_kon`
             SELECT
@@ -68,7 +89,7 @@ export const getUserInfo = async ({ params, set }: any) => {
             set.status = 404;
             return { success: false, message: 'User not found' };
         }
-        return { success: true, data: users[0] };
+        return { success: true, data: (await forViewer(users, user))[0] };
     } catch (error: any) {
         set.status = 500;
         return { success: false, message: error.message };
@@ -76,7 +97,7 @@ export const getUserInfo = async ({ params, set }: any) => {
 };
 
 // ดึงข้อมูลผู้ใช้รายบุคคล (ไม่ดึง password ออกมา)
-export const getUserById = async ({ params, set }: any) => {
+export const getUserById = async ({ params, user, set }: any) => {
     try {
         const users = await core_kon`
             SELECT id, pname, fname, lname, id_card, gender, birthday, hire_date, user_type_id, user_position_id, user_level_id, user_status_id, mission_id, major_id, submajor_id, attendance_id, salary_id, username, is_active, work_end_date, created_at, updated_at, hospital_lc_pid
@@ -87,7 +108,7 @@ export const getUserById = async ({ params, set }: any) => {
             set.status = 404;
             return { success: false, message: 'User not found' };
         }
-        return { success: true, data: users[0] };
+        return { success: true, data: (await forViewer(users, user))[0] };
     } catch (error: any) {
         set.status = 500;
         return { success: false, message: error.message };
