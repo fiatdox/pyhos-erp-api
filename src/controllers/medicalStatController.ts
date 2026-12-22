@@ -1,4 +1,5 @@
 import { core_kon } from '../db/db';
+import { notifyStat } from '../services/medicalStatNotify';
 import { join } from 'path';
 import { mkdir } from 'fs/promises';
 
@@ -224,6 +225,7 @@ export const createStatRequest = async ({ body, user, set }: any) => {
         }
 
         await addHistory(requestId, 'ยื่นคำขอ', uid, 'ยื่นคำขอข้อมูลสถิติ');
+        void notifyStat('submitted', requestId);
         set.status = 201;
         return { success: true, data: inserted };
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
@@ -255,6 +257,7 @@ export const reviewStatRequest = async ({ params, body, user, set }: any) => {
                 WHERE id = ${id} AND status = 'pending' RETURNING id`;
             if (updated.length === 0) return err(set, 409, 'CONFLICT', 'คำขอนี้ถูกพิจารณาไปแล้ว');
             await addHistory(id, 'ตรวจสอบ PDPA', uid, 'ปฏิเสธคำขอ', body.review_note ?? null);
+            void notifyStat('rejected', id);
             return { success: true, data: { id, status: 'rejected' } };
         }
 
@@ -288,6 +291,7 @@ export const reviewStatRequest = async ({ params, body, user, set }: any) => {
         await addHistory(id, 'ตรวจสอบ PDPA', uid,
             reviewType === 'partial' ? 'อนุมัติแบบมีเงื่อนไข (ตัดบางฟิลด์)' : 'อนุมัติทั้งหมด',
             `มอบหมายให้ ${assignee?.name ?? ''}${restricted.length ? ` — ห้ามส่ง ${restricted.length} ฟิลด์` : ''}${body.review_note ? ' — ' + body.review_note : ''}`);
+        void notifyStat('approved', id);
         return { success: true, data: { id, status: 'processing', review_type: reviewType } };
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
 };
@@ -320,6 +324,7 @@ export const deliverStatRequest = async ({ params, body, user, set }: any) => {
         if (updated.length === 0) return err(set, 409, 'CONFLICT', 'คำขอนี้ไม่อยู่ในสถานะกำลังจัดทำ');
 
         await addHistory(id, 'ส่งมอบ', uid, 'ส่งมอบข้อมูล', note);
+        void notifyStat('delivered', id);
         return { success: true, data: { id, status: 'delivered' } };
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
 };
