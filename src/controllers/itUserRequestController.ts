@@ -384,7 +384,8 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
     const username: string = (body?.username ?? '').trim();
     const password: string = body?.password ?? '';
     const morpromTarget = body?.morprom_target ?? {};
-    const issuedBy: string = (body?.issued_by ?? user?.id ?? '').toString().trim();
+    // ผู้อนุมัติ = บัญชีที่ล็อกอินจริงเสมอ (ไม่เชื่อ issued_by จากหน้าเว็บ) เพราะแสดงบนการ์ดหมอพร้อมเป็นหลักฐาน
+    const issuedBy: string = (user?.id ?? '').toString().trim();
     const note: string | null = (body?.note ?? '').trim() || null;
 
     if (!username || !password) {
@@ -393,7 +394,7 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
     }
     if (!issuedBy) {
         set.status = 400;
-        return { success: false, error: { code: 'VALIDATION_ERROR', message: 'ต้องระบุ issued_by', field: 'issued_by' } };
+        return { success: false, error: { code: 'VALIDATION_ERROR', message: 'ไม่พบผู้ใช้ที่ล็อกอิน', field: 'issued_by' } };
     }
 
     const citizenId: string | null = morpromTarget?.citizen_id ?? null;
@@ -422,6 +423,11 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
 
         // resolve id ผู้ออกรหัส → ชื่อเต็ม (ใช้แสดงในการ์ดทั้งของผู้ขอและกลุ่ม IT)
         const issuedByName = await resolveUserName(issuedBy);
+        const [issuer] = await core_kon`
+            SELECT NULLIF(TRIM(up.position_name), '') AS position_name
+            FROM users u LEFT JOIN user_positions up ON up.user_position_id = u.user_position_id
+            WHERE u.id = ${Number(issuedBy)}`;
+        const issuedByPosition: string | undefined = issuer?.position_name ?? undefined;
 
         // 2) ส่ง credential ผ่านหมอพร้อม — ถ้าล้มเหลวจะ throw → คงสถานะ pending แล้วคืน 502
         try {
@@ -436,6 +442,7 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
                 department: reqInfo.department ?? undefined,
                 systemName: reqInfo.system_name ?? undefined,
                 issuedBy: issuedByName,
+                issuedByPosition,
                 note: note ?? undefined,
             });
         } catch (notifyErr: any) {
@@ -464,12 +471,14 @@ export const issueCredential = async ({ params, body, user, set }: any) => {
             return { success: false, error: { code: 'CONFLICT', message: 'คำร้องนี้ถูกออกรหัสไปแล้ว', field: 'status' } };
         }
 
-        // 4) แจ้งเข้ากลุ่มงาน IT แบบ best-effort — ไม่แสดง username/password (ปกปิดชื่อผู้ขอบางส่วน)
+        // 4) แจ้งเข้ากลุ่มงาน IT แบบ best-effort — ไม่แสดง username/password
         try {
             await mophCredentialIssuedNotify({
                 systemName: reqInfo.system_name ?? '-',
                 requesterName: reqInfo.requester_name,
+                positionName: reqInfo.position_name ?? undefined,
                 issuedBy: issuedByName,
+                issuedByPosition,
                 requestNo: reqInfo.request_no ?? undefined,
                 department: reqInfo.department ?? undefined,
                 requestDate: reqInfo.request_date,

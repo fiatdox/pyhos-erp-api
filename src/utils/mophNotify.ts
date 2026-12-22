@@ -1,3 +1,4 @@
+import { approvalBox, joinDetail } from './mophApprovalBox';
 import { formatThaiDate } from './mophAlert';
 
 
@@ -931,28 +932,13 @@ export async function mophUserRequestNotify(data: UserRequestNotifyData): Promis
     console.log('[MOPH Notify] User Account Request Template:', res.status, await res.text());
 }
 
-// ปกปิดชื่อให้เหลือเพียงคำนำหน้า + อักษรแรก เช่น "นายณรงค์ ใจดี" → "นาย ณxxxxx"
-function maskPersonName(name: string): string {
-    const raw = (name || '').trim();
-    if (!raw) return '-';
-    // เรียงคำนำหน้าจากยาวไปสั้น เพื่อจับ "นางสาว" ก่อน "นาง"
-    const prefixes = ['นางสาว', 'น.ส.', 'นาง', 'นาย', 'ด.ช.', 'ด.ญ.', 'ดร.', 'นพ.', 'พญ.'];
-    let prefix = '';
-    let body = raw;
-    for (const p of prefixes) {
-        if (raw.startsWith(p)) { prefix = p; body = raw.slice(p.length).trim(); break; }
-    }
-    const chars = [...body];
-    if (chars.length === 0) return prefix || '-';
-    const masked = chars[0] + 'x'.repeat(Math.min(Math.max(chars.length - 1, 3), 6));
-    return prefix ? `${prefix} ${masked}` : masked;
-}
-
 // Credential Issued Template (แจ้งเข้ากลุ่มงาน IT เมื่อออกรหัสแล้ว — ไม่แสดง username/password)
 export interface CredentialIssuedNotifyData {
     systemName: string;
     requesterName: string;
     issuedBy: string;
+    issuedByPosition?: string;
+    positionName?: string;
     requestNo?: string;
     department?: string;
     requestDate?: string | Date | null;
@@ -961,7 +947,7 @@ export interface CredentialIssuedNotifyData {
 
 export function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotifyData): any {
     const { thaiDate, thaiTime } = formatThaiDate(new Date());
-    const { systemName, requesterName, issuedBy, requestNo, department, note } = data;
+    const { systemName, requesterName, positionName, issuedBy, issuedByPosition, requestNo, department, note } = data;
     const reqDate = data.requestDate ? formatThaiDate(new Date(data.requestDate)).thaiDate : null;
 
     const toRow = (row: { label: string; value: string }) => ({
@@ -976,11 +962,8 @@ export function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotify
     const rows = [
         ...(requestNo ? [{ label: 'เลขที่คำร้อง', value: requestNo }] : []),
         { label: 'ระบบที่ออกให้', value: systemName },
-        { label: 'ผู้ได้รับ', value: maskPersonName(requesterName) },
-        ...(department ? [{ label: 'หน่วยงาน', value: department }] : []),
         ...(reqDate ? [{ label: 'วันที่ยื่นคำร้อง', value: reqDate }] : []),
         { label: 'วันที่ออกรหัส', value: `${thaiDate} ${thaiTime} น.` },
-        { label: 'ออกโดย', value: issuedBy },
         ...(note ? [{ label: 'หมายเหตุ', value: note }] : []),
     ];
 
@@ -1010,7 +993,10 @@ export function buildCredentialIssuedNotifyTemplate(data: CredentialIssuedNotify
                         contents: [
                             { type: 'text', text: 'ออกรหัสผู้ใช้งานแล้ว', weight: 'bold', size: 'xl', color: '#f8fafc', wrap: true },
                             { type: 'text', text: 'โรงพยาบาลพะเยา', size: 'xs', color: '#6b7280', margin: 'xs', align: 'center' },
-                            { type: 'separator', margin: 'lg', color: '#1e293b' },
+                            approvalBox(
+                                { name: issuedBy, detail: issuedByPosition },
+                                { name: requesterName, detail: joinDetail(positionName, department) },
+                            ),
                             {
                                 type: 'box',
                                 layout: 'vertical',

@@ -1,3 +1,4 @@
+import { approvalBox, joinDetail } from './mophApprovalBox';
 export const MOPH_ALERTING_URL = `${process.env.MOPH_ALERT_BASE_URL}/alert/v3.1/messages`;
 
 const MOPH_HEADERS = {
@@ -1209,6 +1210,7 @@ export interface CredentialIssuedData {
     department?: string;
     systemName?: string;
     issuedBy?: string;
+    issuedByPosition?: string;
     note?: string;
 }
 
@@ -1216,6 +1218,10 @@ export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
     const { thaiDate, thaiTime } = formatThaiDate(new Date());
     const { username, password, systemName, issuedBy, note, requestNo, requesterName, positionName, department } = data;
     const reset = data.kind === 'reset';
+    // ออกรหัสตามคำร้อง → แสดงกล่องผู้อนุมัติ/ผู้ได้รับแยกให้เด่น (ตั้งรหัสใหม่ไม่ใช่การอนุมัติ จึงคงแบบแถวเดิม)
+    const approval = !reset && issuedBy && requesterName
+        ? { approver: { name: issuedBy, detail: data.issuedByPosition }, recipient: { name: requesterName, detail: joinDetail(positionName, department) } }
+        : null;
     const sys = systemName || 'ระบบโรงพยาบาล';
     const reqDate = data.requestDate ? formatThaiDate(new Date(data.requestDate)).thaiDate : null;
     const title = reset ? `ตั้งรหัสผ่านใหม่ ${sys}` : `บัญชีเข้าใช้งาน ${sys}`;
@@ -1231,12 +1237,12 @@ export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
     const rows = [
         ...(requestNo ? [toRow('เลขที่คำร้อง', requestNo)] : []),
         toRow('ระบบ', sys, '#10b981'),
-        ...(requesterName ? [toRow('ผู้ได้รับ', requesterName)] : []),
-        ...(positionName ? [toRow('ตำแหน่ง', positionName)] : []),
-        ...(department ? [toRow('หน่วยงาน', department)] : []),
+        ...(!approval && requesterName ? [toRow('ผู้ได้รับ', requesterName)] : []),
+        ...(!approval && positionName ? [toRow('ตำแหน่ง', positionName)] : []),
+        ...(!approval && department ? [toRow('หน่วยงาน', department)] : []),
         ...(reqDate ? [toRow('วันที่ยื่นคำร้อง', reqDate)] : []),
         toRow(reset ? 'วันที่ตั้งรหัส' : 'วันที่ออกรหัส', `${thaiDate} ${thaiTime} น.`),
-        ...(issuedBy ? [toRow(reset ? 'ดำเนินการโดย' : 'ออกรหัสโดย', issuedBy)] : []),
+        ...(!approval && issuedBy ? [toRow(reset ? 'ดำเนินการโดย' : 'ออกรหัสโดย', issuedBy)] : []),
     ];
     const steps = [
         `เข้าสู่ระบบ ${sys} ด้วย Username และ Password ด้านบน`,
@@ -1258,6 +1264,7 @@ export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
         + `<p><strong>${esc(title)}</strong><br/>โรงพยาบาลพะเยา</p>`
         + (greet ? `<p>${esc(greet)}</p>` : '')
         + `<p>${esc(lead)}</p>`
+        + (approval ? `<p><b>ผู้อนุมัติและออกรหัส:</b> ${esc(joinDetail(approval.approver.name, approval.approver.detail)!)}<br/><b>อนุมัติให้:</b> ${esc(joinDetail(approval.recipient.name, approval.recipient.detail)!)}</p>` : '')
         + `<ul>${rows.map(r => `<li><b>${esc(r.contents[0].text)}:</b> ${esc(r.contents[1].text)}</li>`).join('')}</ul>`
         + `<p><b>Username:</b> ${esc(username)}<br/><b>Password:</b> ${esc(password)}</p>`
         + `<p><b>ขั้นตอนเริ่มใช้งาน</b></p><ol>${steps.map(li).join('')}</ol>`
@@ -1302,7 +1309,7 @@ export function buildCredentialIssuedTemplate(data: CredentialIssuedData): any {
                             { type: 'text', text: 'โรงพยาบาลพะเยา', size: 'xs', color: '#6b7280', margin: 'xs' },
                             ...(greet ? [{ type: 'text', text: greet, size: 'sm', color: '#cbd5e1', margin: 'lg', wrap: true }] : []),
                             { type: 'text', text: lead, size: 'sm', color: '#cbd5e1', margin: greet ? 'sm' : 'lg', wrap: true },
-                            { type: 'separator', margin: 'lg', color: '#1e293b' },
+                            ...(approval ? [approvalBox(approval.approver, approval.recipient)] : [{ type: 'separator', margin: 'lg', color: '#1e293b' }]),
                             { type: 'box', layout: 'vertical', margin: 'lg', spacing: 'sm', contents: rows },
                             box('#0a1a12', [
                                 { type: 'text', text: 'Username', size: 'xs', color: '#6b7280' },
