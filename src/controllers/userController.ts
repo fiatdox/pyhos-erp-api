@@ -20,11 +20,13 @@ export const getAllUsers = async ({ set }: any) => {
                 up.position_name,
                 ut.type_name AS user_type_name,
                 u.verified_at,
-                CASE WHEN vu.id IS NOT NULL THEN CONCAT(vu.pname, vu.fname, ' ', vu.lname) END AS verified_by_name
+                CASE WHEN vu.id IS NOT NULL THEN CONCAT(vu.pname, vu.fname, ' ', vu.lname) END AS verified_by_name,
+                ph.updated_at AS photo_updated_at
             FROM users u
             LEFT JOIN user_positions up ON up.user_position_id = u.user_position_id
             LEFT JOIN user_types     ut ON ut.user_type_id     = u.user_type_id
             LEFT JOIN users          vu ON vu.id               = u.verified_by
+            LEFT JOIN user_photos    ph ON ph.user_id          = u.id
             ORDER BY u.id DESC
         `;
         return { success: true, data: users };
@@ -50,7 +52,8 @@ export const getUserInfo = async ({ params, set }: any) => {
                 u.user_position_id, up.position_name,
                 u.user_type_id,     ut.type_name   AS user_type_name,
                 u.user_level_id,    ul.level_name  AS user_level_name,
-                u.user_status_id,   us."name"      AS user_status_name
+                u.user_status_id,   us."name"      AS user_status_name,
+                (SELECT ph.updated_at FROM user_photos ph WHERE ph.user_id = u.id) AS photo_updated_at
             FROM users u
             LEFT JOIN missions       m  ON m.mission_id        = u.mission_id
             LEFT JOIN majors         m1 ON m1.major_id         = u.major_id

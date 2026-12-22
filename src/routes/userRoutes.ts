@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import { requireRoles } from '../middlewares/roleGuard';
 import { deleteMySignature, getMySignature, setMySignature } from '../controllers/userSignatureController';
+import { deleteUserPhoto, getMyPhoto, getUserPhoto, setUserPhoto } from '../controllers/userPhotoController';
 import { getAllUsers, getUserById, getUserInfo, createUser, updateUser, deactivateUser, activateUser, verifyUser, unverifyUser, changePassword, getMyPasswordStatus, getMyUsernameStatus, checkMyUsername, changeMyUsername, getMySalaryId, getMyWorkProfile, setMySalaryId, updateMyCodes, getMyColleagues } from '../controllers/userController';
 
 // สร้าง Schema สำหรับตรวจสอบข้อมูล (Validation) ให้ตรงกับโครงสร้างตาราง users
@@ -94,6 +95,12 @@ export const userRoutes = new Elysia({ prefix: '/api/v1/users' })
         detail: { tags: ['Users'], summary: 'ตั้งลายเซ็นของตัวเอง', description: 'data:image/png;base64 ไม่เกิน 200KB มิติ 40×16 – 1200×600 · เอกสารที่ลงนามแล้วไม่เปลี่ยนตาม' },
     })
     .delete('/me/signature', deleteMySignature, { detail: { tags: ['Users'], summary: 'ลบลายเซ็นของตัวเอง' } })
+    // รูปบุคลากร — ดูได้ทุกคนที่ login (ไฟล์ภาพตรง ๆ) · เพิ่ม/เปลี่ยน/ลบ อยู่ใต้ guard ด้านล่าง
+    .get('/me/photo', getMyPhoto, { detail: { tags: ['Users'], summary: 'รูปบุคลากรของตัวเอง', description: 'คืนไฟล์ภาพ (image/jpeg|png|webp) หรือ 404 ถ้ายังไม่มีรูป' } })
+    .get('/:id/photo', getUserPhoto, {
+        params: t.Object({ id: t.Numeric() }),
+        detail: { tags: ['Users'], summary: 'รูปบุคลากร', description: 'คืนไฟล์ภาพ หรือ 404 ถ้ายังไม่มีรูป' },
+    })
     .get('/:id', getUserById, {
         params: t.Object({ id: t.Numeric() }),
         detail: { tags: ['Users'] }
@@ -143,4 +150,14 @@ export const userRoutes = new Elysia({ prefix: '/api/v1/users' })
     .delete('/:id/verify', unverifyUser, {
         params: t.Object({ id: t.Numeric() }),
         detail: { tags: ['Users'], summary: 'ยกเลิกการตรวจสอบข้อมูลบุคลากร', description: 'เฉพาะ ADMIN, HR' }
+    })
+    // รูปบุคลากร — เฉพาะ ADMIN/HR (ตรวจใน controller เหตุผลเดียวกับ verify)
+    .put('/:id/photo', setUserPhoto, {
+        params: t.Object({ id: t.Numeric() }),
+        body: t.Object({ image: t.String() }),
+        detail: { tags: ['Users'], summary: 'เพิ่ม/เปลี่ยนรูปบุคลากร', description: 'เฉพาะ ADMIN, HR · data:image/jpeg|png|webp;base64 ไม่เกิน 1 MB' },
+    })
+    .delete('/:id/photo', deleteUserPhoto, {
+        params: t.Object({ id: t.Numeric() }),
+        detail: { tags: ['Users'], summary: 'ลบรูปบุคลากร', description: 'เฉพาะ ADMIN, HR' },
     });
