@@ -4,6 +4,7 @@ import {
     getStatMeta, getStatStaff, getStatRequests, getStatRequestById,
     createStatRequest, reviewStatRequest, deliverStatRequest, getStatFile, getStatDashboard, cancelStatRequest,
 } from '../controllers/medicalStatController';
+import { getHospitalStat } from '../controllers/medicalHospitalStatController';
 
 const createBody = t.Object({
     email: t.String(),
@@ -39,6 +40,10 @@ export const medicalStatRoutes = new Elysia({ prefix: '/api/v1/medical-stat' })
     .get('/meta', getStatMeta, { detail: { tags: ['MedicalStat'] } })
     .get('/staff', getStatStaff, { detail: { tags: ['MedicalStat'] } })
     .get('/dashboard', getStatDashboard, { detail: { tags: ['MedicalStat'] } })
+    .get('/hospital', getHospitalStat, {
+        query: t.Object({ fy: t.Optional(t.String()) }),
+        detail: { tags: ['MedicalStat'], description: 'เวชสถิติโรงพยาบาลจาก HIS ตามปีงบประมาณ (ยอดรวม ไม่มีข้อมูลรายบุคคล)' },
+    })
     .get('/', getStatRequests, {
         query: t.Object({
             scope: t.Optional(t.String()),
