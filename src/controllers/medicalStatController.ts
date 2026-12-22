@@ -21,6 +21,39 @@ async function userRoles(userId: number): Promise<string[]> {
 const hasAnyRole = (roles: string[], allowed: string[]) =>
     roles.some(r => allowed.map(a => a.toUpperCase()).includes(r));
 
+// ── สิทธิ์เห็นคำขอ: ผู้ขอ · ผู้ได้รับมอบหมาย · หัวหน้ากลุ่มงาน/ADMIN — คนอื่นได้ 404 (ไฟล์อาจมีข้อมูลผู้ป่วย) ──
+async function loadAccessible(id: number, uid: number) {
+    const [r] = await core_kon`SELECT id, status, requester_id, assigned_to FROM stat_requests WHERE id = ${id}`;
+    if (!r || !uid) return null;
+    const roles = await userRoles(uid);
+    const head = hasAnyRole(roles, HEAD_ROLES);
+    const owner = Number(r.requester_id) === uid;
+    const assignee = Number(r.assigned_to) === uid;
+    if (!head && !owner && !assignee) return null;
+    return { r, head, owner, assignee, admin: hasAnyRole(roles, ['ADMIN']) };
+}
+
+const SAMPLE_EXT = ['xlsx', 'xls', 'csv'];
+const RESULT_EXT = [...SAMPLE_EXT, 'pdf'];
+const MAX_TOTAL = 10 * 1024 * 1024;   // รวมทุกไฟล์ต่อครั้ง (เท่าเพดาน body ของหน้าเว็บ)
+const extOf = (f: File) => (f.name.includes('.') ? f.name.split('.').pop()!.toLowerCase() : '');
+const filesError = (files: File[], allowed: string[]) => {
+    if (files.length > 5) return 'แนบไฟล์ได้ไม่เกิน 5 ไฟล์';
+    const bad = files.find(f => !allowed.includes(extOf(f)));
+    if (bad) return `${bad.name}: รองรับเฉพาะ ${allowed.join(', ')}`;
+    if (files.some(f => f.size === 0)) return 'มีไฟล์ว่าง กรุณาตรวจไฟล์แนบ';
+    return files.reduce((a, f) => a + f.size, 0) > MAX_TOTAL ? 'ไฟล์แนบรวมกันต้องไม่เกิน 10MB' : null;
+};
+async function storeFiles(requestId: number, kind: 'sample' | 'result', files: File[]) {
+    await mkdir(UPLOAD_DIR, { recursive: true });
+    for (const file of files) {
+        const stored = `${crypto.randomUUID()}.${extOf(file)}`;
+        await Bun.write(join(UPLOAD_DIR, stored), file);
+        await core_kon`INSERT INTO stat_request_files (request_id, kind, stored_name, original_name)
+                       VALUES (${requestId}, ${kind}, ${stored}, ${file.name.slice(0, 255)})`;
+    }
+}
+
 async function addHistory(requestId: number, stepName: string, actorId: number | null, action: string, note?: string | null) {
     await core_kon`
         INSERT INTO stat_request_history (request_id, step_name, actor_id, action, note)
@@ -111,9 +144,11 @@ export const getStatRequests = async ({ query, user, set }: any) => {
 };
 
 // ─── detail (+ files, restricted fields, history) ────────────────────────────
-export const getStatRequestById = async ({ params, set }: any) => {
+export const getStatRequestById = async ({ params, user, set }: any) => {
     try {
         const id = Number(params.id);
+        const acc = await loadAccessible(id, Number(user?.id));
+        if (!acc) return err(set, 404, 'NOT_FOUND', 'ไม่พบคำขอ');
         const [row] = await requestSelect(core_kon`AND r.id = ${id}`);
         if (!row) return err(set, 404, 'NOT_FOUND', 'ไม่พบคำขอ');
         const [files, restricted, history] = await Promise.all([
@@ -123,7 +158,12 @@ export const getStatRequestById = async ({ params, set }: any) => {
                      FROM stat_request_history h LEFT JOIN users u ON u.id = h.actor_id
                      WHERE h.request_id = ${id} ORDER BY h.created_at ASC, h.id ASC`,
         ]);
-        return { success: true, data: { ...row, files, restricted_fields: restricted, history } };
+        return { success: true, data: { ...row, files, restricted_fields: restricted, history,
+            can: {
+                review: acc.head && row.status === 'pending',
+                deliver: (acc.assignee || acc.admin) && row.status === 'processing',
+                cancel: acc.owner && row.status === 'pending',
+            } } };
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
 };
 
@@ -146,7 +186,8 @@ export const createStatRequest = async ({ body, user, set }: any) => {
         const rawFiles = body.sample_files;
         const files: File[] = Array.isArray(rawFiles) ? rawFiles : rawFiles ? [rawFiles] : [];
         if (files.length < 1) return err(set, 400, 'VALIDATION', 'กรุณาแนบไฟล์ Excel ตัวอย่างอย่างน้อย 1 ไฟล์', 'sample_files');
-        if (files.length > 5) return err(set, 400, 'VALIDATION', 'แนบไฟล์ได้ไม่เกิน 5 ไฟล์', 'sample_files');
+        const badFile = filesError(files, SAMPLE_EXT);
+        if (badFile) return err(set, 400, 'VALIDATION', badFile, 'sample_files');
         if (!body.purpose_category_id) return err(set, 400, 'VALIDATION', 'กรุณาเลือกจุดประสงค์การขอข้อมูล', 'purpose_category_id');
         if (!body.data_detail || !String(body.data_detail).trim())
             return err(set, 400, 'VALIDATION', 'กรุณาระบุรายละเอียดข้อมูลที่ขอ', 'data_detail');
@@ -175,14 +216,11 @@ export const createStatRequest = async ({ body, user, set }: any) => {
         }
         const requestId = inserted.id;
 
-        await mkdir(UPLOAD_DIR, { recursive: true });
-        for (const file of files.slice(0, 5)) {
-            const ext = file.name.split('.').pop()?.toLowerCase() ?? 'bin';
-            const stored = `${crypto.randomUUID()}.${ext}`;
-            await Bun.write(join(UPLOAD_DIR, stored), file);
-            await core_kon`
-                INSERT INTO stat_request_files (request_id, kind, stored_name, original_name)
-                VALUES (${requestId}, 'sample', ${stored}, ${file.name})`;
+        try {
+            await storeFiles(requestId, 'sample', files);
+        } catch (e) {
+            await core_kon`DELETE FROM stat_requests WHERE id = ${requestId}`;   // เก็บไฟล์ไม่ได้ → ไม่ทิ้งคำขอที่ไม่มีไฟล์
+            throw e;
         }
 
         await addHistory(requestId, 'ยื่นคำขอ', uid, 'ยื่นคำขอข้อมูลสถิติ');
@@ -207,7 +245,9 @@ export const reviewStatRequest = async ({ params, body, user, set }: any) => {
         if (req.status !== 'pending') return err(set, 409, 'CONFLICT', 'คำขอนี้ถูกพิจารณาไปแล้ว');
 
         const decision = body.decision;
+        if (decision !== 'approve' && decision !== 'reject') return err(set, 400, 'VALIDATION', 'ผลการพิจารณาไม่ถูกต้อง', 'decision');
         if (decision === 'reject') {
+            if (!String(body.review_note ?? '').trim()) return err(set, 400, 'VALIDATION', 'กรุณาระบุเหตุผลที่ไม่อนุมัติ', 'review_note');
             const updated = await core_kon`
                 UPDATE stat_requests
                 SET status = 'rejected', review_type = NULL, review_note = ${body.review_note ?? null},
@@ -222,6 +262,12 @@ export const reviewStatRequest = async ({ params, body, user, set }: any) => {
         const reviewType = body.review_type === 'partial' ? 'partial' : 'full';
         const assignedTo = body.assigned_to ? Number(body.assigned_to) : null;
         if (!assignedTo) return err(set, 400, 'VALIDATION', 'กรุณามอบหมายเจ้าพนักงานเวชสถิติ', 'assigned_to');
+        const [staff] = await core_kon`
+            SELECT u.id FROM users u JOIN user_positions up ON up.user_position_id = u.user_position_id
+            WHERE u.id = ${assignedTo} AND u.is_active = 'Y' AND up.position_name ILIKE ${'%สถิติ%'}`;
+        if (!staff) return err(set, 400, 'VALIDATION', 'ผู้รับมอบหมายต้องเป็นเจ้าพนักงานเวชสถิติ', 'assigned_to');
+        const restricted: any[] = (Array.isArray(body.restricted_fields) && reviewType === 'partial' ? body.restricted_fields : []).filter((f: any) => String(f?.field_name ?? '').trim());
+        if (reviewType === 'partial' && !restricted.length) return err(set, 400, 'VALIDATION', 'กรุณาระบุฟิลด์ที่ห้ามส่งอย่างน้อย 1 รายการ', 'restricted_fields');
 
         const updated = await core_kon`
             UPDATE stat_requests
@@ -232,7 +278,6 @@ export const reviewStatRequest = async ({ params, body, user, set }: any) => {
 
         // บันทึกฟิลด์ที่ห้ามส่ง (กรณี partial)
         await core_kon`DELETE FROM stat_request_restricted_fields WHERE request_id = ${id}`;
-        const restricted: any[] = Array.isArray(body.restricted_fields) ? body.restricted_fields : [];
         for (const f of restricted) {
             const name = String(f?.field_name ?? '').trim();
             if (!name) continue;
@@ -262,6 +307,11 @@ export const deliverStatRequest = async ({ params, body, user, set }: any) => {
 
         const note = body.delivered_note;
         if (!note || !String(note).trim()) return err(set, 400, 'VALIDATION', 'กรุณาระบุรายละเอียดการส่งมอบ', 'delivered_note');
+        const rawFiles = body.result_files;
+        const files: File[] = Array.isArray(rawFiles) ? rawFiles : rawFiles ? [rawFiles] : [];
+        const badFile = filesError(files, RESULT_EXT);
+        if (badFile) return err(set, 400, 'VALIDATION', badFile, 'result_files');
+        if (files.length) await storeFiles(id, 'result', files);   // เก็บไฟล์ให้สำเร็จก่อนเปลี่ยนสถานะ
 
         const updated = await core_kon`
             UPDATE stat_requests
@@ -269,32 +319,36 @@ export const deliverStatRequest = async ({ params, body, user, set }: any) => {
             WHERE id = ${id} AND status = 'processing' RETURNING id`;
         if (updated.length === 0) return err(set, 409, 'CONFLICT', 'คำขอนี้ไม่อยู่ในสถานะกำลังจัดทำ');
 
-        // ไฟล์ผลลัพธ์ (ถ้ามี)
-        const rawFiles = body.result_files;
-        const files: File[] = Array.isArray(rawFiles) ? rawFiles : rawFiles ? [rawFiles] : [];
-        if (files.length) {
-            await mkdir(UPLOAD_DIR, { recursive: true });
-            for (const file of files.slice(0, 5)) {
-                const ext = file.name.split('.').pop()?.toLowerCase() ?? 'bin';
-                const stored = `${crypto.randomUUID()}.${ext}`;
-                await Bun.write(join(UPLOAD_DIR, stored), file);
-                await core_kon`INSERT INTO stat_request_files (request_id, kind, stored_name, original_name)
-                               VALUES (${id}, 'result', ${stored}, ${file.name})`;
-            }
-        }
         await addHistory(id, 'ส่งมอบ', uid, 'ส่งมอบข้อมูล', note);
         return { success: true, data: { id, status: 'delivered' } };
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
 };
 
-// ─── ดาวน์โหลดไฟล์ ───────────────────────────────────────────────────────────
-export const getStatFile = async ({ params, set }: any) => {
+// ─── cancel (ผู้ขอยกเลิกเองได้ก่อนหัวหน้าพิจารณา) ─────────────────────────────
+export const cancelStatRequest = async ({ params, user, set }: any) => {
     try {
-        const [f] = await core_kon`SELECT stored_name, original_name FROM stat_request_files WHERE id = ${Number(params.fileId)}`;
+        const uid = Number(user?.id);
+        const acc = await loadAccessible(Number(params.id), uid);
+        if (!acc) return err(set, 404, 'NOT_FOUND', 'ไม่พบคำขอ');
+        if (!acc.owner) return err(set, 403, 'FORBIDDEN', 'ยกเลิกได้เฉพาะคำขอของตัวเอง');
+        const updated = await core_kon`UPDATE stat_requests SET status = 'cancelled', updated_at = NOW() WHERE id = ${acc.r.id} AND status = 'pending' RETURNING id`;
+        if (!updated.length) return err(set, 409, 'CONFLICT', 'คำขอนี้ถูกพิจารณาแล้ว ยกเลิกไม่ได้');
+        await addHistory(acc.r.id, 'ยกเลิก', uid, 'ผู้ขอยกเลิกคำขอ');
+        return { success: true, data: { id: acc.r.id, status: 'cancelled' } };
+    } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
+};
+
+// ─── ดาวน์โหลดไฟล์ ───────────────────────────────────────────────────────────
+export const getStatFile = async ({ params, user, set }: any) => {
+    try {
+        const acc = await loadAccessible(Number(params.id), Number(user?.id));
+        if (!acc) return err(set, 404, 'NOT_FOUND', 'ไม่พบไฟล์');
+        const [f] = await core_kon`SELECT stored_name, original_name FROM stat_request_files WHERE id = ${Number(params.fileId)} AND request_id = ${acc.r.id}`;
         if (!f) return err(set, 404, 'NOT_FOUND', 'ไม่พบไฟล์');
         const file = Bun.file(join(UPLOAD_DIR, f.stored_name));
         if (!(await file.exists())) return err(set, 404, 'NOT_FOUND', 'ไฟล์หายไปจากระบบ');
         set.headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(f.original_name)}`;
+        set.headers['X-Content-Type-Options'] = 'nosniff';
         return file;
     } catch (e: any) { return err(set, 500, 'INTERNAL', e.message); }
 };
@@ -308,7 +362,8 @@ export const getStatDashboard = async ({ set }: any) => {
                 COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
                 COUNT(*) FILTER (WHERE status = 'processing')::int AS processing,
                 COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered,
-                COUNT(*) FILTER (WHERE status = 'rejected')::int AS rejected
+                COUNT(*) FILTER (WHERE status = 'rejected')::int AS rejected,
+                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS cancelled
                 FROM stat_requests`,
             core_kon`SELECT COALESCE(pc.name, 'ไม่ระบุ') AS name, COUNT(*)::int AS value
                      FROM stat_requests r LEFT JOIN stat_purpose_categories pc ON pc.id = r.purpose_category_id
@@ -318,7 +373,7 @@ export const getStatDashboard = async ({ set }: any) => {
                      GROUP BY ul.name, ul.color_hex ORDER BY value DESC`,
             core_kon`SELECT status AS name, COUNT(*)::int AS value FROM stat_requests GROUP BY status`,
             core_kon`SELECT to_char(date_trunc('month', created_at), 'YYYY-MM') AS ym, COUNT(*)::int AS value
-                     FROM stat_requests WHERE created_at >= (CURRENT_DATE - INTERVAL '11 months')
+                     FROM stat_requests WHERE created_at >= date_trunc('month', CURRENT_DATE) - INTERVAL '11 months'
                      GROUP BY 1 ORDER BY 1`,
             core_kon`SELECT COALESCE(sm."name", mj."name", ms."name", 'ไม่ระบุ') AS name, COUNT(*)::int AS value
                      FROM stat_requests r

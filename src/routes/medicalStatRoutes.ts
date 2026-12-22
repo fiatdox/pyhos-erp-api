@@ -2,7 +2,7 @@ import { Elysia, t } from 'elysia';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import {
     getStatMeta, getStatStaff, getStatRequests, getStatRequestById,
-    createStatRequest, reviewStatRequest, deliverStatRequest, getStatFile, getStatDashboard,
+    createStatRequest, reviewStatRequest, deliverStatRequest, getStatFile, getStatDashboard, cancelStatRequest,
 } from '../controllers/medicalStatController';
 
 const createBody = t.Object({
@@ -51,4 +51,5 @@ export const medicalStatRoutes = new Elysia({ prefix: '/api/v1/medical-stat' })
     .get('/:id', getStatRequestById, { params: t.Object({ id: t.Numeric() }), detail: { tags: ['MedicalStat'] } })
     .get('/:id/files/:fileId', getStatFile, { params: t.Object({ id: t.Numeric(), fileId: t.Numeric() }), detail: { tags: ['MedicalStat'] } })
     .post('/:id/review', reviewStatRequest, { params: t.Object({ id: t.Numeric() }), body: reviewBody, detail: { tags: ['MedicalStat'] } })
+    .post('/:id/cancel', cancelStatRequest, { params: t.Object({ id: t.Numeric() }), detail: { tags: ['MedicalStat'], description: 'ผู้ขอยกเลิกคำขอ (ก่อนพิจารณา)' } })
     .post('/:id/deliver', deliverStatRequest, { params: t.Object({ id: t.Numeric() }), body: deliverBody, detail: { tags: ['MedicalStat'], description: 'ส่งมอบ (multipart/form-data)' } });
