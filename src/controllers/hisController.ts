@@ -1,5 +1,6 @@
-import { Context } from 'elysia';
 import { hisPool } from '../db/db';
+import { clearHisSessions } from '../services/hisSessionClear';
+import { clientIp } from '../utils/clientIp';
 
 // ตัดคำนำหน้าและช่องว่างก่อนเทียบชื่อ (opduser กับ doctor พิมพ์คำนำหน้าไม่เหมือนกัน)
 const bareName = (v: unknown) => String(v ?? '')
@@ -23,33 +24,17 @@ export const getSessions = async () => {
     }));
 };
 
-export const deleteSession = async ({ params }: Context) => {
-    const { sessionId } = params as { sessionId: string };
-    const [result]: any = await hisPool.query(
-        'DELETE FROM onlineuser WHERE onlineid = ?',
-        [sessionId]
-    );
-    if (result.affectedRows === 0) {
-        return new Response(JSON.stringify({ message: 'Session not found' }), {
-            status: 404,
-            headers: { 'Content-Type': 'application/json' }
-        });
-    }
+const json = (status: number, message: string) => new Response(JSON.stringify({ message }), { status, headers: { 'Content-Type': 'application/json' } });
+const actorOf = ({ user, request, server }: any) => ({ userId: Number(user.id), source: 'it' as const, ip: clientIp(request, server) });
+
+export const deleteSession = async (ctx: any) => {
+    const { sessionId } = ctx.params as { sessionId: string };
+    if (!await clearHisSessions([sessionId], null, actorOf(ctx))) return json(404, 'Session not found');
     return { message: 'Session deleted', onlineid: sessionId };
 };
 
-export const deleteSessionsBulk = async ({ body }: Context) => {
-    const { ids } = body as { ids: (string | number)[] };
-    if (!ids || ids.length === 0) {
-        return new Response(JSON.stringify({ message: 'ids is required and must not be empty' }), {
-            status: 400,
-            headers: { 'Content-Type': 'application/json' }
-        });
-    }
-    const placeholders = ids.map(() => '?').join(', ');
-    const [result]: any = await hisPool.query(
-        `DELETE FROM onlineuser WHERE onlineid IN (${placeholders})`,
-        ids
-    );
-    return { message: 'Sessions deleted', affectedRows: result.affectedRows };
+export const deleteSessionsBulk = async (ctx: any) => {
+    const ids = [...new Set((ctx.body.ids as (string | number)[]).map(String))];
+    if (!ids.length) return json(400, 'ids is required and must not be empty');
+    return { message: 'Sessions deleted', affectedRows: await clearHisSessions(ids, null, actorOf(ctx)) };
 };
