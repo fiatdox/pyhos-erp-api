@@ -7,6 +7,7 @@ import { core_kon } from '../db/db';
 import { sendCredentialIssuedAlert } from '../utils/mophAlert';
 import { checkPassword } from '../utils/passwordStrength';
 import { clientIp } from '../utils/clientIp';
+import { canEditCredentialOf, maskTail, writeCredentialAudit as audit } from '../services/credentialAudit';
 
 export const CREDENTIAL_ROLES = ['ADMIN', 'IT_STAFF'];
 
@@ -26,26 +27,7 @@ async function userRoles(userId: number): Promise<string[]> {
 
 const hasAccess = (roles: string[]) => roles.some(r => CREDENTIAL_ROLES.includes(r));
 
-const maskTail = (v: string) => (v && v.length >= 4 ? `****${v.slice(-4)}` : '****');
-
 const clientIpOf = (request: any, server: any): string => clientIp(request, server);
-
-async function audit(entry: {
-    targetId: number; targetUsername?: string | null;
-    actorId: number; actorUsername?: string | null;
-    field: string; oldValue?: string | null; newValue?: string | null; ip?: string | null;
-}) {
-    try {
-        await core_kon`
-            INSERT INTO user_credential_audit
-                (target_user_id, target_username, actor_user_id, actor_username, field, old_value, new_value, client_ip)
-            VALUES (${entry.targetId}, ${entry.targetUsername ?? null}, ${entry.actorId}, ${entry.actorUsername ?? null},
-                    ${entry.field}, ${entry.oldValue ?? null}, ${entry.newValue ?? null}, ${entry.ip ?? null})`;
-    } catch (e: any) {
-        // audit ล้มเหลวต้องไม่ทำให้การแก้ไขล่ม แต่ต้องเห็นใน log ฝั่ง server
-        console.error('[credential] เขียน audit ไม่สำเร็จ:', e?.message);
-    }
-}
 
 // ── รายชื่อบุคลากรสำหรับหน้าจัดการบัญชี ─────────────────────────────────────
 export const getCredentialUsers = async ({ query, user, set }: any) => {
@@ -103,6 +85,7 @@ export const updateUserCredentials = async ({ params, body, user, set, request, 
             SELECT id, username, id_card, is_active, CONCAT(pname, fname, ' ', lname) AS name
             FROM users WHERE id = ${targetId}`;
         if (!target) return err(set, 404, 'ไม่พบบุคลากรรายนี้');
+        if (!await canEditCredentialOf(actorId, targetId)) return err(set, 403, 'บัญชีผู้ดูแลระบบ (ADMIN) แก้ไขได้โดย ADMIN เท่านั้น');
 
         const [actor] = await core_kon`SELECT username FROM users WHERE id = ${actorId}`;
         const ip = clientIpOf(request, server);

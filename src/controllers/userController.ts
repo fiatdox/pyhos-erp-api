@@ -7,6 +7,7 @@ import { getPasswordPolicy, evaluatePassword } from '../utils/passwordPolicy';
 import { checkPassword } from '../utils/passwordStrength';
 import { getUsernamePolicy, evaluateUsername, checkUsername } from '../utils/usernamePolicy';
 import { clientIp } from '../utils/clientIp';
+import { canEditCredentialOf, maskTail, writeCredentialAuditTx } from '../services/credentialAudit';
 
 // ── เลขบัตรประชาชน: เห็นเฉพาะงาน IT / HR / ADMIN และเจ้าของข้อมูล ──
 // บุคลากรส่วนใหญ่ใช้เลขบัตรเป็น username จึงต้องซ่อน username ที่เป็นเลข 13 หลักด้วย
@@ -141,26 +142,51 @@ export const createUser = async ({ body, set }: any) => {
 };
 
 // อัปเดตข้อมูลผู้ใช้
-export const updateUser = async ({ params, body, set }: any) => {
+export const updateUser = async ({ params, body, user, set, request, server }: any) => {
     try {
-        const userData = { ...body as any };
-        
-        if (userData.password) {
-            userData.password = await Bun.password.hash(userData.password, {
-                algorithm: "argon2id",
-            });
-            // รหัสที่ผู้ดูแลตั้งให้ = รหัสชั่วคราว → ล้างวันเปลี่ยนรหัส เพื่อบังคับให้เจ้าของบัญชี
-            // ตั้งรหัสของตัวเองเมื่อ login ครั้งถัดไป (มีผลเฉพาะตอนเปิดนโยบายอายุรหัสผ่าน)
-            userData.password_changed_at = null;
+        const { password, username, id_card, ...userData } = { ...body as any };
+        const actorId = Number(user?.id), targetId = Number(params.id);
+        const deny = (status: number, message: string, field: string) => { set.status = status; return { success: false, message, field }; };
+
+        const [target] = await core_kon`SELECT username, id_card FROM users WHERE id = ${targetId}`;
+        if (!target) {
+            set.status = 404;
+            return { success: false, message: 'User not found' };
+        }
+
+        // ชื่อผู้ใช้/รหัสผ่าน แก้ที่หน้าจัดการบัญชีผู้ใช้เท่านั้น (ตรวจความแข็งแรงของรหัส กันชื่อซ้ำ และเก็บประวัติ)
+        if (password != null) return deny(403, 'ตั้งรหัสผ่านได้ที่หน้าจัดการบัญชีผู้ใช้บุคลากรเท่านั้น', 'password');
+        if (username != null && String(username).trim() !== String(target.username ?? '')) return deny(403, 'แก้ชื่อผู้ใช้ได้ที่หน้าจัดการบัญชีผู้ใช้บุคลากรเท่านั้น', 'username');
+
+        // เลขบัตร = ปลายทาง OTP และตัวชี้เจ้าของล็อกอิน HOSxP — เปลี่ยนจริงเท่านั้นจึงตรวจและเก็บประวัติ
+        const oldCid = String(target.id_card ?? '').trim();
+        const newCid = id_card === undefined ? oldCid : String(id_card ?? '').trim();
+        const cidChanged = newCid !== oldCid;
+        if (cidChanged) {
+            if (!/^\d{13}$/.test(newCid)) return deny(400, 'เลขบัตรประชาชนต้องเป็นตัวเลข 13 หลัก', 'id_card');
+            if (!await canEditCredentialOf(actorId, targetId)) return deny(403, 'เลขบัตรของผู้ดูแลระบบ (ADMIN) แก้ไขได้โดย ADMIN เท่านั้น', 'id_card');
+            const [dup] = await core_kon`SELECT CONCAT(pname, fname, ' ', lname) AS name FROM users WHERE TRIM(id_card) = ${newCid} AND id <> ${targetId}`;
+            if (dup) return deny(409, `เลขบัตรประชาชนนี้ถูกใช้โดย ${dup.name} แล้ว`, 'id_card');
+            userData.id_card = newCid;
         }
 
         userData.updated_at = new Date(); // อัปเดต timestamp ล่าสุด
 
-        const result = await core_kon`
-            UPDATE users SET ${core_kon(userData)}
-            WHERE id = ${params.id}
-            RETURNING id, username
-        `;
+        const result = await core_kon.begin(async (sql: any) => {
+            const rows = await sql`
+                UPDATE users SET ${sql(userData)}
+                WHERE id = ${targetId}
+                RETURNING id, username
+            `;
+            if (cidChanged) {
+                const [actor] = await sql`SELECT username FROM users WHERE id = ${actorId}`;
+                await writeCredentialAuditTx(sql, {
+                    targetId, targetUsername: target.username, actorId, actorUsername: actor?.username, field: 'id_card',
+                    oldValue: oldCid ? maskTail(oldCid) : null, newValue: maskTail(newCid), ip: clientIp(request, server),
+                });
+            }
+            return rows;
+        });
 
         if (result.length === 0) {
             set.status = 404;
@@ -174,8 +200,9 @@ export const updateUser = async ({ params, body, set }: any) => {
 
         return { success: true, message: 'User updated successfully', data: result[0] };
     } catch (error: any) {
+        console.error('[users] updateUser:', error?.message);
         set.status = 500;
-        return { success: false, message: error.message };
+        return { success: false, message: 'บันทึกข้อมูลไม่สำเร็จ' };
     }
 };
 
