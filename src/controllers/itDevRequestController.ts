@@ -10,7 +10,8 @@ await mkdir(UPLOAD_DIR, { recursive: true }).catch(() => {});
 
 export const IT_ROLES = ['ADMIN', 'CHIEF_GROUP_IT', 'CHIEF_MISSION_IT', 'IT_STAFF'];
 
-const TYPES = ['new', 'improve', 'report', 'other'] as const;
+// ประเภทที่ยื่นใหม่ได้ (คำขอเก่าอาจเป็น report/other — ขอรายงาน/ข้อมูลใช้ระบบขอข้อมูลแยกต่างหาก)
+const TYPES = ['new', 'improve'] as const;
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'] as const;
 const STATUSES = ['pending', 'reviewing', 'approved', 'in_progress', 'testing', 'done', 'rejected', 'cancelled'] as const;
 export const STATUS_LABEL: Record<string, string> = {
