@@ -55,6 +55,11 @@ Server รันที่ `http://localhost:5000` (เปลี่ยนด้�
    ```bat
    bun src/index.ts
    ```
+   หรือรันผ่าน PM2 (`npm i -g pm2`) — ใช้อย่างใดอย่างหนึ่ง ห้ามรันซ้อนกัน
+   ```bat
+   pm2 startOrRestart ecosystem.config.cjs --update-env
+   pm2 save
+   ```
 
 ## Environment Variables
 
