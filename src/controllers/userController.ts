@@ -39,7 +39,7 @@ export const getAllUsers = async ({ user, set }: any) => {
                 u.user_type_id, u.user_position_id, u.user_level_id, u.user_status_id,
                 u.mission_id, u.major_id, u.submajor_id, u.attendance_id, u.salary_id,
                 u.username, u.is_active, u.work_end_date, u.created_at, u.updated_at, u.hospital_lc_pid,
-                up.position_name,
+                up.position_name, ul.level_name,
                 ut.type_name AS user_type_name,
                 u.verified_at,
                 CASE WHEN vu.id IS NOT NULL THEN CONCAT(vu.pname, vu.fname, ' ', vu.lname) END AS verified_by_name,
@@ -47,6 +47,7 @@ export const getAllUsers = async ({ user, set }: any) => {
             FROM users u
             LEFT JOIN user_positions up ON up.user_position_id = u.user_position_id
             LEFT JOIN user_types     ut ON ut.user_type_id     = u.user_type_id
+            LEFT JOIN user_levels    ul ON ul.user_level_id    = u.user_level_id
             LEFT JOIN users          vu ON vu.id               = u.verified_by
             LEFT JOIN user_photos    ph ON ph.user_id          = u.id
             ORDER BY u.id DESC
