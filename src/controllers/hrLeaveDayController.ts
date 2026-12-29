@@ -1,5 +1,6 @@
 import { core_kon } from '../db/db';
 import { countLeaveDays, countWithHolidays, holidaysBetween } from '../services/leaveDays';
+import { ruleRights, withRuleRight } from '../services/leaveRights';
 import { setDeduction } from './hrLeaveRequestController';
 
 // ── วันหยุดราชการ + การคิดวันลา + งาน HR ตรวจจำนวนวันของใบลาที่คร่อมวันหยุด ──────
@@ -172,9 +173,10 @@ export const getLeaveDayCheck = async ({ query, set }: any) => {
         // ยอดคงเหลือของแต่ละคน/ประเภท/ปีงบ (รวมการหักของใบนี้แล้ว) — ใช้ดูว่านับวันจริงแล้วสิทธิ์พอหรือไม่
         const fyOf = (d: string) => { const [y, m] = d.split('-').map(Number); return (m >= 10 ? y + 1 : y) + 543; };
         const balances = await core_kon`
-            SELECT user_id, leave_type_id, fiscal_year, remaining FROM hr_leave_balances
+            SELECT id, user_id, leave_type_id, fiscal_year, carried_in, used, remaining FROM hr_leave_balances
             WHERE user_id IN ${core_kon([...new Set(rows.map((r: any) => Number(r.user_id)))])}`;
-        const remainingOf = new Map(balances.map((b: any) => [`${b.user_id}|${b.leave_type_id}|${b.fiscal_year}`, Number(b.remaining)]));
+        const rights = await ruleRights({});
+        const remainingOf = new Map(balances.map((x: any) => withRuleRight(x, rights)).map((b: any) => [`${b.user_id}|${b.leave_type_id}|${b.fiscal_year}`, Number(b.remaining)]));
 
         const all = rows.map((r: any) => {
             const count = countWithHolidays(r.start_date, r.end_date, !!r.count_working_days_only, !!r.is_half_day, holidays);

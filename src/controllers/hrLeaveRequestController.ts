@@ -6,6 +6,7 @@ import { resolveLeaveSubject, isHrOrAdmin, isDirector, hasCreatedByColumn } from
 import { countLeaveDays, countWithHolidays, holidaysBetween } from '../services/leaveDays';
 import { maxAdvanceDays, bangkokDate } from '../services/leaveRules';
 import { syncCarriedForward } from '../services/leaveRollover';
+import { ruleRights, withRuleRight } from '../services/leaveRights';
 import { notifyLeaveEvent, type LeaveEvent } from '../services/leaveNotify';
 
 /** แจ้งเตือนหลังบันทึกสำเร็จ (นอก transaction ไม่รอผล) — ส่งไม่สำเร็จไม่กระทบใบลา */
@@ -63,6 +64,7 @@ export const isAdmin = async (userId: number): Promise<boolean> => {
 //
 // ลำดับการหา "จำนวนวันที่มีสิทธิ์"
 //   1) แถวใน hr_leave_balances ของปีงบนั้น (ยอดที่ HR ตั้งไว้จริง = ถือเป็นข้อยุติ)
+//      แถวที่ระบบสร้างเอง ใช้เกณฑ์ปัจจุบันแทนค่าที่คัดลอกไว้ (services/leaveRights.ts)
 //   2) ถ้ายังไม่มีแถว ใช้ max_days_per_year จาก hr_leave_entitlements ตามประเภท
 //      เจ้าหน้าที่ + อายุงาน (เลือก tier ที่ min_service_months สูงสุดที่ผ่านเกณฑ์)
 //
@@ -122,9 +124,9 @@ const serviceShortFor = async (userId: number, leaveTypeId: number, asOf: string
 
 const leaveQuota = async (userId: number, leaveTypeId: number, fy: number, asOf?: string): Promise<LeaveQuota> => {
     const at = asOf ?? bangkokDate(0);
-    const [balance, entRows, pendingRows, short, carryRows] = await Promise.all([
+    const [balance, entRows, pendingRows, short, carryRows, rights] = await Promise.all([
         core_kon`
-            SELECT carried_in, entitled, used FROM hr_leave_balances
+            SELECT id, carried_in, entitled, used FROM hr_leave_balances
             WHERE user_id = ${userId} AND leave_type_id = ${leaveTypeId} AND fiscal_year = ${fy}`,
         entitlementFor(userId, leaveTypeId, at),
         // ใบที่รออนุมัติ: จำนวนวันทั้งหมด และส่วนที่หักจาก balance ไปแล้ว (ใบเก่าอาจยังไม่ได้หัก)
@@ -142,14 +144,17 @@ const leaveQuota = async (userId: number, leaveTypeId: number, fy: number, asOf?
             JOIN users u ON u.user_type_id = e.user_type_id
             WHERE u.id = ${userId} AND e.leave_type_id = ${leaveTypeId}
             ORDER BY e.min_service_months ASC LIMIT 1`,
+        ruleRights({ userId, typeId: leaveTypeId, fy }, at),
     ]);
 
     const pending = Number(pendingRows[0]?.pending_all ?? 0);
     const pendingDeducted = Number(pendingRows[0]?.pending_deducted ?? 0);
     const tier = entRows;
 
-    const b = balance[0];
-    const fromBalance = b ? Number(b.carried_in ?? 0) + Number(b.entitled ?? 0) : 0;
+    const b = balance[0] ? withRuleRight(balance[0], rights) : null;
+    // เกณฑ์ปัจจุบันตั้งเป็นไม่จำกัดวัน — ไม่ใช้เพดานเก่าที่คัดลอกไว้
+    const unlimited = !!b && rights.has(Number(b.id)) && rights.get(Number(b.id)) == null;
+    const fromBalance = b && !unlimited ? Number(b.carried_in ?? 0) + Number(b.entitled ?? 0) : 0;
     // แถวยอดที่ระบบสร้างเองโดยยังไม่มีสิทธิ์ตั้งไว้ (0 + 0) ไม่ถือเป็น "ไม่มีสิทธิ์" — ใช้สิทธิ์ตามประเภทเจ้าหน้าที่แทน
     const entitled = fromBalance > 0 ? fromBalance : (tier ?? 0);
     const hasEntitlement = fromBalance > 0 || tier != null;
@@ -482,9 +487,10 @@ const leavePackage = async (uid: number, status: string | null = null) => {
 
         // ยอดยกมา (carried_in) และสิทธิ์ต่อปีของแต่ละประเภท — แยกตามปีงบของใบนั้น
         const balances = await core_kon`
-            SELECT leave_type_id, fiscal_year, carried_in, entitled, used, remaining
+            SELECT id, leave_type_id, fiscal_year, carried_in, entitled, used, remaining
             FROM hr_leave_balances WHERE user_id = ${uid}
         `;
+        const rights = await ruleRights({ userId: uid });
         const perYear = await core_kon`
             SELECT e.leave_type_id, e.max_days_per_year, e.min_service_months
             FROM hr_leave_entitlements e
@@ -510,7 +516,8 @@ const leavePackage = async (uid: number, status: string | null = null) => {
         return {
             data: rows.map((r: any) => {
                 const fy = fiscalYearOf(r.start_date);
-                const bal = balanceOf(Number(r.leave_type_id), fy);
+                const row = balanceOf(Number(r.leave_type_id), fy);
+                const bal = row && withRuleRight(row, rights);
                 const ent = entitlementOf(Number(r.leave_type_id));
                 return {
                     ...r,

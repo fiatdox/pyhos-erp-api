@@ -1,5 +1,6 @@
 import { core_kon } from '../db/db';
 import { rolloverAnnualLeave, autoRolloverEnabled, syncCarriedForward, entitlementsOf, fiscalYearStart, currentFiscalYear } from '../services/leaveRollover';
+import { ruleRights, withRuleRight } from '../services/leaveRights';
 import { isAdmin } from './hrLeaveRequestController';
 
 const serverError = (set: any, where: string, error: any) => {
@@ -112,7 +113,8 @@ export const getLeaveBalances = async ({ query, set }: any) => {
               AND (${search} = '' OR (u.pname || u.fname || ' ' || u.lname) ILIKE ${'%' + search + '%'})
             ORDER BY u.fname
             LIMIT 500`;
-        return { success: true, data: { fiscal_year: fiscalYear, leave_type_id: leaveTypeId, rows } };
+        const rights = await ruleRights({ typeId: leaveTypeId, fy: fiscalYear });
+        return { success: true, data: { fiscal_year: fiscalYear, leave_type_id: leaveTypeId, rows: rows.map((r: any) => withRuleRight(r, rights, r.balance_id)) } };
     } catch (error: any) { return serverError(set, 'getLeaveBalances', error); }
 };
 
@@ -150,6 +152,8 @@ export const createLeaveBalance = async ({ body, user, set }: any) => {
 const applyBalancePatch = async (tx: any, id: number, body: any, reason: string | null, actorId: number) => {
     const [before] = await tx`SELECT * FROM hr_leave_balances WHERE id = ${id} FOR UPDATE`;
     if (!before) return null;
+    const rights = await ruleRights({ id }, undefined, tx);
+    const right = rights.get(id);
     const patch: Record<string, any> = {};
     for (const k of [...BALANCE_FIELDS, 'note'] as const) if (k in body && body[k] !== undefined) patch[k] = body[k];
     if ('carried_in' in patch && Number(patch.carried_in) !== Number(before.carried_in)) {
@@ -157,13 +161,20 @@ const applyBalancePatch = async (tx: any, id: number, body: any, reason: string 
         if (body.keep_carry_link) patch.carried_from_fy = Number(before.fiscal_year) - 1;
         else { patch.carried_from_fy = null; patch.auto_created = false; }
     }
+    if (right != null) {
+        // ฟอร์มส่งสิทธิ์ปีนี้มาด้วยเสมอ — ไม่ได้เปลี่ยนจากเกณฑ์ ถือว่า HR ไม่ได้ตั้งเอง ให้ตามเกณฑ์ต่อไป
+        if ('entitled' in patch && Number(patch.entitled) === right) delete patch.entitled;
+        // แถวที่เลิกเป็นของระบบจะไม่ตามเกณฑ์แล้ว ต้องเก็บสิทธิ์ที่ใช้อยู่จริงไว้
+        if (patch.auto_created === false && !('entitled' in patch)) patch.entitled = right;
+    }
     patch.updated_by = actorId;
     patch.updated_at = new Date();
-    const [after] = await tx`
+    const [saved] = await tx`
         UPDATE hr_leave_balances SET ${tx(patch)}
         WHERE id = ${id}
         RETURNING id, user_id, leave_type_id, fiscal_year, carried_in, entitled, used, remaining, note, updated_at`;
-    await logBalance(tx, id, 'UPDATE', snapshot(before), snapshot(after), reason, actorId);
+    const after = 'entitled' in patch ? saved : withRuleRight(saved, rights);
+    await logBalance(tx, id, 'UPDATE', snapshot(withRuleRight(before, rights)), snapshot(after), reason, actorId);
     // คงเหลือปีนี้เปลี่ยน → ยอดยกมาของปีถัดไปที่ระบบยกให้ต้องเปลี่ยนตาม
     if (BALANCE_FIELDS.some(k => k in patch)) await syncCarriedForward(tx, Number(after.user_id), Number(after.leave_type_id), Number(after.fiscal_year));
     return after;
@@ -249,7 +260,7 @@ export const getLeaveBalanceAudit = async ({ query, set }: any) => {
     try {
         const fy = query.fiscal_year ? Number(query.fiscal_year) : currentFiscalYear();
         const typeId = query.leave_type_id ? Number(query.leave_type_id) : null;
-        const rows = await core_kon`
+        const raw = await core_kon`
             WITH ded AS (
                 SELECT user_id, leave_type_id, SUM(COALESCE(days_deducted, 0)) AS ded
                 FROM hr_leave_requests
@@ -275,6 +286,8 @@ export const getLeaveBalanceAudit = async ({ query, set }: any) => {
                    ON prev.user_id = b.user_id AND prev.leave_type_id = b.leave_type_id AND prev.fiscal_year = b.fiscal_year - 1
             WHERE b.fiscal_year = ${fy} AND (${typeId}::int IS NULL OR b.leave_type_id = ${typeId})
             ORDER BY u.fname, u.lname, t.id`;
+        const rights = await ruleRights({ fy, ...(typeId ? { typeId } : {}) });
+        const rows = raw.map((r: any) => withRuleRight(r, rights, r.balance_id));
 
         // เกณฑ์สิทธิ์ ณ วันแรกของปีงบ แยกตามประเภทการลา (เฉพาะบุคลากรที่ยังปฏิบัติงาน)
         const ents = new Map<number, Map<number, any>>();
